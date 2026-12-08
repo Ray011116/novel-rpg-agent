@@ -1,0 +1,113 @@
+{
+  "setting": "回潮站是一座临海客运站。末班船过后，站里偶尔会收到来自明天的失物。",
+  "opening": {
+    "volume": "第一卷 · 夜班来信",
+    "chapter": "候潮室",
+    "text": "雨从六点下到现在。江苇把最后一张“今日停航”贴到窗上时，候潮室那台断了电的取号机，慢吞吞地吐出了一张票。\n\n纸还是热的。起点印着回潮站，终点那一栏却写着“失物招领处”。日期是明天。\n\n值班窗口外，有个穿旧校服的女孩举起了手。她没看票，只指着你手边的铜壳灯说：“能先把它灭了吗？我妈看见亮光，就会以为还有船。”"
+  },
+  "choices": [
+    "把灯移到窗台下，请她进来避雨",
+    "留下灯光，问她母亲搭的是哪一班船",
+    "翻开失物登记簿，查找这张票"
+  ],
+  "facts": [
+    {
+      "key": "sheet.player",
+      "value": [
+        {
+          "group": "人物",
+          "label": "身份",
+          "key": "player.identity"
+        },
+        {
+          "group": "状态",
+          "label": "体力",
+          "key": "player.stamina"
+        },
+        {
+          "group": "状态",
+          "label": "精神",
+          "key": "player.spirit"
+        },
+        {
+          "group": "手艺",
+          "label": "修理信号灯",
+          "key": "player.repair"
+        },
+        {
+          "group": "装备",
+          "label": "手提灯",
+          "key": "player.lamp"
+        },
+        {
+          "group": "背包",
+          "label": "备用灯芯",
+          "key": "player.wick"
+        },
+        {
+          "group": "作品设定",
+          "label": "潮痕",
+          "key": "player.tide"
+        }
+      ],
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.identity",
+      "value": "回潮站的夜班值守员 · 江苇",
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.stamina",
+      "value": {
+        "current": 4,
+        "max": 6
+      },
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.spirit",
+      "value": {
+        "current": 5,
+        "max": 5
+      },
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.repair",
+      "value": "熟练 +2",
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.lamp",
+      "value": "已装备 · 铜壳风灯",
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.wick",
+      "value": 2,
+      "audience": [
+        "player"
+      ]
+    },
+    {
+      "key": "player.tide",
+      "value": "一重 · 能听到末班船遗留的一句话",
+      "audience": [
+        "player"
+      ]
+    }
+  ]
+}

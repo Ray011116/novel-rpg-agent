@@ -1,0 +1,21 @@
+{
+  "name": "novel-rpg-agent",
+  "productName": "NovelRPG",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地轻小说跑团工作台",
+  "type": "module",
+  "main": "app/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "test:ui": "node tests/desktop-smoke.js",
+    "package": "node scripts/package.js",
+    "test:live": "node tests/live-smoke.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.6.1",
+    "playwright-core": "1.65.2"
+  }
+}

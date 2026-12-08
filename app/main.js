@@ -1,0 +1,285 @@
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { addUserBinPaths } from '../core/platform.js'
+import { checkProfile, discover, generate } from '../core/cli.js'
+import {
+  decodeManuscript,
+  decodeScene,
+  editorialInput,
+  playPrompt,
+  work,
+} from '../core/story.js'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const entry = fileURLToPath(new URL('../ui/index.html', import.meta.url))
+const roles = ['gm', 'editor']
+const blank = () => ({
+  provider: hosts.codex.error && !hosts.claude.error ? 'claude' : 'codex',
+  hosts: {},
+})
+let win,
+  store,
+  hosts,
+  storeFile,
+  busy = false,
+  controller
+const active = () => store.books.find((b) => b.id === store.active)
+const profile = (book, role) => {
+  const selected = book.profiles[role]
+  return {
+    provider: selected.provider,
+    ...(selected.hosts[selected.provider] || {}),
+  }
+}
+const notify = (value) => {
+  if (win && !win.isDestroyed()) win.webContents.send('status', value)
+}
+const persist = async () => {
+  await writeFile(storeFile + '.tmp', JSON.stringify(store), { mode: 0o600 })
+  await rename(storeFile + '.tmp', storeFile)
+}
+async function state() {
+  const b = active()
+  return {
+    version: app.getVersion(),
+    hosts,
+    books: store.books.map(({ id, title }) => ({ id, title })),
+    active: b?.id,
+    profiles: b?.profiles,
+    draft: b?.draft,
+    book: b ? await work(b.root, 'view') : null,
+  }
+}
+async function register(root) {
+  root = await realpath(root)
+  const view = await work(root, 'view')
+  let b = store.books.find((b) => b.root === root)
+  if (!b) {
+    b = {
+      id: randomUUID(),
+      title: view.title,
+      root,
+      profiles: { gm: blank(), editor: blank() },
+    }
+    store.books.unshift(b)
+  }
+  store.active = b.id
+  await persist()
+}
+function current(b, input, view) {
+  if (
+    input.book !== b?.id ||
+    input.head !== view.head ||
+    input.branch !== view.branch
+  )
+    throw Error('作品或现场已变化，请刷新')
+  return { head: view.head, branch: view.branch, id: randomUUID() }
+}
+async function operate(name, input) {
+  const b = active()
+  switch (name) {
+    case 'create': {
+      const title = String(input.title || '回潮站夜话').trim()
+      if (!title || title.length > 80) throw Error('作品名需为 1 至 80 字')
+      const root = path.join(app.getPath('userData'), 'works', randomUUID())
+      await work(root, 'create', { title })
+      await register(root)
+      break
+    }
+    case 'open': {
+      const pick = await dialog.showOpenDialog(win, {
+        properties: ['openDirectory'],
+        title: '打开含 story.sqlite 的作品目录',
+      })
+      if (!pick.canceled) await register(pick.filePaths[0])
+      break
+    }
+    case 'select':
+      if (!store.books.some((x) => x.id === input.id))
+        throw Error('作品不在书架中')
+      await work(store.books.find((x) => x.id === input.id).root, 'view')
+      store.active = input.id
+      await persist()
+      break
+    case 'shelf':
+      store.active = null
+      await persist()
+      break
+    case 'probe':
+      hosts = await discover()
+      break
+    case 'profile': {
+      if (!b || input.book !== b.id || !roles.includes(input.role))
+        throw Error('无效的作品或职责')
+      const selected = checkProfile(input, hosts)
+      const pref = b.profiles[input.role]
+      pref.provider = selected.provider
+      pref.hosts[selected.provider] = {
+        model: selected.model,
+        effort: selected.effort,
+      }
+      await persist()
+      break
+    }
+    case 'play': {
+      const view = await work(b.root, 'view')
+      const stamp = current(b, input, view)
+      const p = checkProfile(profile(b, 'gm'), hosts)
+      if (view.pending?.private)
+        throw Error('这一幕有幕后待结算，请先在独立 Skill 中完成')
+      const action =
+        view.pending ||
+        (await work(b.root, 'act', {
+          ...stamp,
+          intent: input.intent,
+          roll: input.roll,
+        }))
+      const saved = await work(b.root, 'view')
+      if (
+        saved.branch !== stamp.branch ||
+        !saved.pending ||
+        saved.pending.private ||
+        saved.pending.action !== (action.head || action.action)
+      )
+        throw Error('待结算行动已变化，请刷新')
+      notify('行动已保存 · 主持正在续写')
+      const text = await generate(p, playPrompt(saved), controller.signal)
+      await work(b.root, 'record', {
+        head: saved.head,
+        branch: saved.branch,
+        id: randomUUID(),
+        result: decodeScene(text),
+      })
+      break
+    }
+    case 'draft': {
+      const view = await work(b.root, 'view')
+      current(b, input, view)
+      const p = checkProfile(profile(b, 'editor'), hosts)
+      const { sources, prompt } = editorialInput(view, input.volume)
+      notify('编辑正在整理本卷实录')
+      const text = decodeManuscript(
+        await generate(p, prompt, controller.signal),
+      )
+      if (!text) throw Error('编辑返回了空稿')
+      b.draft = {
+        text,
+        sources,
+        volume: input.volume,
+        branch: view.branch,
+        profile: p,
+      }
+      await persist()
+      break
+    }
+    case 'publish': {
+      const view = await work(b.root, 'view')
+      const stamp = current(b, input, view)
+      if (!b.draft || b.draft.branch !== view.branch)
+        throw Error('没有本分支的草稿')
+      await work(b.root, 'publish', {
+        ...stamp,
+        text: b.draft.text,
+        volume: b.draft.volume,
+        sources: b.draft.sources,
+        chapter: input.chapter,
+      })
+      delete b.draft
+      await persist()
+      break
+    }
+    case 'export': {
+      const view = await work(b.root, 'view')
+      const pages = view.chapters.filter((p) => p.volume === input.volume)
+      if (!pages.length) throw Error('本卷还没有定稿')
+      const pick = await dialog.showSaveDialog(win, {
+        defaultPath: '分卷成稿.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      })
+      if (!pick.canceled)
+        await writeFile(
+          pick.filePath,
+          pages.map((p) => '## ' + p.chapter + '\n\n' + p.text).join('\n\n') +
+            '\n',
+        )
+      break
+    }
+    default:
+      throw Error('未知的工作台操作')
+  }
+  return state()
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 870,
+    minWidth: 780,
+    minHeight: 590,
+    title: 'NovelRPG · 回声书房',
+    backgroundColor: '#f5f2eb',
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.on('closed', () => {
+    controller?.abort()
+    win = null
+  })
+  win.loadFile(entry)
+}
+if (!app.requestSingleInstanceLock()) app.quit()
+else
+  app
+    .whenReady()
+    .then(async () => {
+      const dir = app.getPath('userData')
+      await mkdir(dir, { recursive: true })
+      storeFile = path.join(dir, 'library-v1.json')
+      try {
+        store = JSON.parse(await readFile(storeFile, 'utf8'))
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e
+        store = { books: [], active: null }
+      }
+      addUserBinPaths()
+      hosts = await discover()
+      ipcMain.handle('desk', async (event, name, input = {}) => {
+        if (
+          event.sender !== win?.webContents ||
+          event.senderFrame !== win.webContents.mainFrame
+        )
+          throw Error('无效窗口')
+        if (name === 'stop') {
+          controller?.abort()
+          return
+        }
+        if (name === 'state') return state()
+        if (busy) throw Error('已有操作正在进行')
+        busy = true
+        controller = new AbortController()
+        try {
+          return await operate(name, input)
+        } finally {
+          busy = false
+          controller = null
+        }
+      })
+      createWindow()
+      app.on('activate', () => {
+        if (!win) createWindow()
+      })
+    })
+    .catch((e) => {
+      dialog.showErrorBox('书架启动失败', e.message)
+      app.quit()
+    })
+app.on('window-all-closed', () => app.quit())

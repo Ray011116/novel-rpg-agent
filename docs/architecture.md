@@ -2,6 +2,14 @@
 
 本文是实现提案。基线为 [NovelRPG Skill e377e3e](https://github.com/Ray011116/novel-rpg-skill/tree/e377e3ea92570ccc3feaeb493248ba30b242f25a)。其中已有 Python 标准库引擎、SQLite 分支存档、Markdown 场景和章节、公开素材包、骰点重放与 stdio MCP。下文的客户端服务、工具名和事件协议均为拟建。交互与版本范围见[产品设计](product.md)。
 
+## 0.1.0 已实现的切片
+
+Windows 和 macOS 共享 Electron 主进程与浏览器渲染层。当前界面使用原生 DOM 模块，进程间通过 preload 暴露工作台操作。构建时 PyInstaller 把固定在 139a61e 的故事引擎编为目标平台可执行文件。GitHub Actions 在 Windows x64 与 Apple Silicon 两条任务上运行测试、打包和内置引擎冒烟。发布预览使用 ZIP。
+
+当前有游玩主持与成文编辑两种职责。每部作品为每个职责记录所选 CLI，并按 CLI 各自保存模型 ID 和 effort。空值沿用宿主设置。Codex 读取本机模型缓存的 supported_reasoning_levels；无匹配项时保留自定义模型与默认 effort。Claude Code 从实际帮助中探测 --effort 档位，服务商可能拒绝 CLI 接受的组合。运行失败保留可靠断点，由玩家决定重试或换配置。新运行读取最新配置，在途运行使用启动时的快照。
+
+首版以一次性 codex exec 或 claude -p 调用生成文本。应用传入对应 Skill 的创作规则、玩家可知的资料和已存的公开判定，使用独立的临时工作目录。Python 服务负责校验、存档和查询。模型可提议调整已有数值，服务检查字段、取值范围和分支 head。编写输入来自所选卷的实际现场，采用时由引擎核对出处。本版各职责独立启动，不恢复供应商对话。下文的 app-server 流式接口、角色执行器、MCP 桥和客户端 SQLite 账本属于后续设计。
+
 ## 部署与组件
 
 建议首版采用 Electron + TypeScript/React，桌面主进程启动本机 CLI 和一个打包的 Python 服务。选择 Electron 的主要理由是首版工作量集中在跨平台子进程、流式 I/O、原生窗口与文件操作；保留现有 Python 裁定逻辑可直接复用存档与回归测试。先打通 macOS，打包 Windows 时专测路径、UTF-8、命名管道和子进程树退出。前端只经类型化 preload IPC 工作，关闭 Node 集成，开启 context isolation。运行目录与用户的作品目录分离。发布时固定引擎版本，开发时允许显式选择本地检出用于兼容测试。

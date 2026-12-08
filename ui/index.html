@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'"
+    />
+    <title>回声书房 · NovelRPG</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <button id="home" title="返回书架">回声书房</button><span>NovelRPG</span>
+      <aside id="context"></aside>
+    </header>
+    <div id="bar" role="status" aria-live="polite"></div>
+    <main id="app"></main>
+    <dialog id="modal">
+      <form id="form">
+        <section id="form-body"></section>
+        <footer>
+          <button type="button" id="close">取消</button
+          ><button class="primary" id="save">保存</button>
+        </footer>
+      </form>
+    </dialog>
+    <script type="module" src="desk.js"></script>
+  </body>
+</html>
