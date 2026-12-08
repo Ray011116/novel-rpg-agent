@@ -23,22 +23,11 @@ try {
         .first()
         .click()
       await page.locator('#provider').selectOption('claude')
-      await page.locator('#route').selectOption('subscription')
-      assert.ok(
-        await page.getByRole('button', { name: '登录官方订阅' }).isVisible(),
-      )
-      await page.locator('#route').selectOption('custom')
-      assert.ok(await page.locator('#endpoint').isVisible())
-      assert.equal(
-        await page.locator('#secret').getAttribute('type'),
-        'password',
-      )
-      await page.locator('#route').selectOption('inherit')
+      assert.equal(await page.locator('#effort').inputValue(), '')
       await page.getByRole('button', { name: '保存配置' }).click()
       await page.getByRole('button', { name: '返回书架', exact: true }).click()
       await page.getByRole('button', { name: '以此开篇' }).click()
       assert.equal(await page.locator('#provider').inputValue(), 'claude')
-      assert.equal(await page.locator('#route').inputValue(), 'inherit')
       await page.locator('#provider').selectOption('codex')
       const luna = page.locator('#models option[value="gpt-6-luna"]')
       if (await luna.count()) {
@@ -67,22 +56,16 @@ try {
     await page.locator('#provider').selectOption('claude')
     assert.equal(await page.locator('#models').inputValue(), '')
     assert.equal(await page.locator('#effort').inputValue(), '')
-    if (
-      await page
-        .getByText('使用本机 Claude Code 已配置的账号或供应商。', {
-          exact: false,
-        })
-        .count()
-    ) {
-      await page.getByRole('button', { name: '保存配置' }).click()
-      await page
-        .locator('.setting-row')
-        .first()
-        .getByText(/Claude Code/)
-        .waitFor()
-    } else {
-      await page.getByRole('button', { name: '取消' }).click()
-    }
+    await page.getByRole('button', { name: '保存配置' }).click()
+    await page
+      .locator('.setting-row')
+      .first()
+      .getByText(/Claude Code/)
+      .waitFor()
+    await page.getByRole('button', { name: '游玩现场' }).click()
+    await page.locator('#quick-model').click()
+    assert.equal(await page.locator('#provider').inputValue(), 'claude')
+    await page.getByRole('button', { name: '取消' }).click()
     await desktop.close()
     desktop = null
   }

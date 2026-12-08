@@ -4,7 +4,6 @@ import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { addUserBinPaths } from '../core/platform.js'
-import { bindCredential, runContext, subscription } from './claude.js'
 import { cleanProfile, checkProfile, discover, generate } from '../core/cli.js'
 import {
   decodeManuscript,
@@ -38,9 +37,16 @@ const profile = (book, role) => {
 const notify = (value) => {
   if (win && !win.isDestroyed()) win.webContents.send('status', value)
 }
-const persist = async () => {
-  await writeFile(storeFile + '.tmp', JSON.stringify(store), { mode: 0o600 })
-  await rename(storeFile + '.tmp', storeFile)
+// Settings can be saved while a draft is finishing. Preserve write order.
+let lastWrite = Promise.resolve()
+function persist() {
+  const snapshot = JSON.stringify(store)
+  const write = lastWrite.then(async () => {
+    await writeFile(storeFile + '.tmp', snapshot, { mode: 0o600 })
+    await rename(storeFile + '.tmp', storeFile)
+  })
+  lastWrite = write.catch(() => {})
+  return write
 }
 async function state() {
   const b = active()
@@ -80,15 +86,12 @@ function current(b, input, view) {
     throw Error('作品或现场已变化，请刷新')
   return { head: view.head, branch: view.branch, id: randomUUID() }
 }
-async function setProfile(pref, input) {
+function setProfile(pref, input) {
   const selected =
     hosts[input.provider]?.error && !input.effort
       ? cleanProfile(input)
       : checkProfile(input, hosts)
   const { provider, ...cfg } = selected
-  if (cfg.connection?.mode === 'custom' && !cfg.model)
-    throw Error('请填写自定义供应商的模型 ID')
-  await bindCredential(cfg.connection, input.secret, store.vault)
   pref.provider = provider
   pref.hosts[provider] = cfg
 }
@@ -100,7 +103,7 @@ async function operate(name, input) {
       if (!title || title.length > 80) throw Error('作品名需为 1 至 80 字')
       const root = path.join(app.getPath('userData'), 'works', randomUUID())
       const profiles = structuredClone(store.defaults)
-      if (input.gm) await setProfile(profiles.gm, input.gm)
+      if (input.gm) setProfile(profiles.gm, input.gm)
       await work(root, 'create', { title })
       await register(root, profiles)
       break
@@ -136,29 +139,14 @@ async function operate(name, input) {
             : null
       if (!target || !roles.includes(input.role))
         throw Error('无效的作品或职责')
-      await setProfile(target[input.role], input)
+      setProfile(target[input.role], input)
       await persist()
-      break
+      return { active: b?.id, defaults: store.defaults, profiles: b?.profiles }
     }
-    case 'subscription-login':
-    case 'subscription-status':
-      return {
-        signedIn: await subscription(
-          app.getPath('userData'),
-          name === 'subscription-login',
-          controller.signal,
-        ),
-      }
     case 'play': {
       const view = await work(b.root, 'view')
       const stamp = current(b, input, view)
       const p = checkProfile(profile(b, 'gm'), hosts)
-      const ctx = await runContext(
-        p,
-        app.getPath('userData'),
-        store.vault,
-        controller.signal,
-      )
       if (view.pending?.private)
         throw Error('这一幕有幕后待结算，请先在独立 Skill 中完成')
       const action =
@@ -177,7 +165,7 @@ async function operate(name, input) {
       )
         throw Error('待结算行动已变化，请刷新')
       notify('行动已保存 · 主持正在续写')
-      const text = await generate(p, playPrompt(saved), controller.signal, ctx)
+      const text = await generate(p, playPrompt(saved), controller.signal)
       await work(b.root, 'record', {
         head: saved.head,
         branch: saved.branch,
@@ -190,16 +178,10 @@ async function operate(name, input) {
       const view = await work(b.root, 'view')
       current(b, input, view)
       const p = checkProfile(profile(b, 'editor'), hosts)
-      const ctx = await runContext(
-        p,
-        app.getPath('userData'),
-        store.vault,
-        controller.signal,
-      )
       const { sources, prompt } = editorialInput(view, input.volume)
       notify('编辑正在整理本卷实录')
       const text = decodeManuscript(
-        await generate(p, prompt, controller.signal, ctx),
+        await generate(p, prompt, controller.signal),
       )
       if (!text) throw Error('编辑返回了空稿')
       b.draft = {
@@ -290,7 +272,27 @@ else
       addUserBinPaths()
       hosts = await discover()
       store.defaults ??= { gm: blank(), editor: blank() }
-      store.vault ??= {}
+      if ('vault' in store) {
+        // Older builds could route Claude to a specific account. Resume using
+        // the CLI's own defaults for those profiles after removing that feature.
+        for (const group of [
+          store.defaults,
+          ...store.books.map((b) => b.profiles),
+        ]) {
+          for (const pref of Object.values(group || {})) {
+            const cfg = pref.hosts?.claude
+            if (cfg?.connection?.mode && cfg.connection.mode !== 'inherit') {
+              cfg.model = ''
+              cfg.effort = ''
+            }
+            if (cfg) delete cfg.connection
+          }
+        }
+        for (const book of store.books)
+          if (book.draft?.profile) delete book.draft.profile.connection
+        delete store.vault
+        await persist()
+      }
       ipcMain.handle('desk', async (event, name, input = {}) => {
         if (
           event.sender !== win?.webContents ||
@@ -302,6 +304,7 @@ else
           return
         }
         if (name === 'state') return state()
+        if (name === 'profile') return operate(name, input)
         if (busy) throw Error('已有操作正在进行')
         busy = true
         controller = new AbortController()

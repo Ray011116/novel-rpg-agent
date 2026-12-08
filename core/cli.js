@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
-import { claudeConnection } from './connections.js'
 import { launcher } from './platform.js'
 
 export const providers = ['codex', 'claude']
@@ -24,23 +23,19 @@ export function cleanProfile(value) {
   if (model && !/^[a-zA-Z0-9][\w.:/@+-]{0,150}$/.test(model))
     throw Error('模型 ID 格式不正确')
   if (effort && !effortNames.includes(effort)) throw Error('未知的推理强度')
-  const result = { provider: value.provider, model, effort }
-  if (value.provider === 'claude')
-    result.connection = claudeConnection(value.connection)
-  return result
+  return { provider: value.provider, model, effort }
 }
 
 export function capture(
   command,
   args,
-  { cwd, input = '', signal, env, timeout = 150000 } = {},
+  { cwd, input = '', signal, timeout = 150000 } = {},
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Error('已停止'))
     const [bin, ...prefix] = launcher(command)
     const child = spawn(bin, [...prefix, ...args], {
       cwd,
-      env,
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: 'pipe',
@@ -93,11 +88,6 @@ export function capture(
         } catch {
           /* Not a JSON envelope. */
         }
-        if (env?.ANTHROPIC_BASE_URL) {
-          for (const key of [env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_API_KEY]) {
-            if (key) reason = String(reason).replaceAll(key, '[已隐藏]')
-          }
-        }
         return reject(
           Error(command + ' · ' + (reason || '退出码 ' + code).slice(-650)),
         )
@@ -128,6 +118,65 @@ async function modelCatalog() {
   }
 }
 
+export async function claudeCatalog() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'novelrpg-models-'))
+  try {
+    const request = {
+      type: 'control_request',
+      request_id: 'catalog',
+      request: { subtype: 'initialize' },
+    }
+    const stream = await capture(
+      'claude',
+      [
+        '-p',
+        '--verbose',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+        '--no-session-persistence',
+      ],
+      {
+        cwd: dir,
+        input: JSON.stringify(request) + '\n',
+        timeout: 9000,
+      },
+    )
+    for (const line of stream.trim().split('\n')) {
+      const msg = JSON.parse(line)
+      if (
+        msg.type !== 'control_response' ||
+        msg.response?.request_id !== 'catalog'
+      )
+        continue
+      return (msg.response.response?.models || [])
+        .filter((m) => typeof m.value === 'string')
+        .map((m) => ({
+          id: m.value,
+          label: m.displayName || m.value,
+          efforts:
+            m.supportsEffort === false
+              ? []
+              : m.supportedEffortLevels?.filter((e) => effortNames.includes(e)),
+        }))
+    }
+    return []
+  } catch {
+    return []
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+export function availableEfforts(host, model) {
+  const known = host.models.find((m) => m.id === (model || 'default'))
+  return known?.efforts ?? host.efforts
+}
+
 export async function discover() {
   const hosts = await Promise.all(
     providers.map(async (provider) => {
@@ -148,7 +197,7 @@ export async function discover() {
         return {
           provider,
           version,
-          models: [],
+          models: await claudeCatalog(),
           efforts: levels.split(/,\s*/).filter((x) => effortNames.includes(x)),
         }
       } catch (e) {
@@ -163,10 +212,7 @@ export function checkProfile(value, hosts) {
   const p = cleanProfile(value)
   const host = hosts[p.provider]
   if (!host || host.error) throw Error(host?.error || 'CLI 不可用')
-  const levels =
-    p.provider === 'codex'
-      ? (host.models.find((m) => m.id === p.model)?.efforts ?? host.efforts)
-      : host.efforts
+  const levels = availableEfforts(host, p.model)
   if (p.effort && !levels?.includes(p.effort))
     throw Error('当前模型或宿主没有声明支持这个 effort，请改选或沿用默认')
   return p
@@ -184,18 +230,11 @@ export function overrides(profile) {
   return args
 }
 
-export async function generate(profile, prompt, signal, context = {}) {
+export async function generate(profile, prompt, signal) {
   const dir = await mkdtemp(path.join(tmpdir(), 'novelrpg-run-'))
   try {
     if (profile.provider === 'claude') {
-      if (
-        profile.connection?.mode &&
-        profile.connection.mode !== 'inherit' &&
-        !context.env
-      )
-        throw Error('缺少所选供应商的运行配置')
       const args = [
-        ...(context.args || []),
         '-p',
         '--output-format',
         'json',
@@ -209,15 +248,8 @@ export async function generate(profile, prompt, signal, context = {}) {
         ...overrides(profile),
       ]
       const reply = JSON.parse(
-        await capture('claude', args, {
-          cwd: dir,
-          input: prompt,
-          signal,
-          env: context.env,
-        }),
+        await capture('claude', args, { cwd: dir, input: prompt, signal }),
       )
-      if (reply.is_error && profile.connection?.mode === 'custom')
-        throw Error('自定义供应商请求失败，请核对地址、模型、密钥和 effort')
       if (reply.is_error || !reply.result)
         throw Error(reply.result || 'Claude 没有返回正文')
       return reply.result

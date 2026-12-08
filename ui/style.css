@@ -492,3 +492,12 @@ input {
 #profile-error {
   color: var(--accent);
 }
+
+#quick-model {
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: normal;
+  padding: 5px 10px;
+  border: 1px solid #718d79;
+  border-radius: 3px;
+}
