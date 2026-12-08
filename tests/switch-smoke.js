@@ -99,10 +99,12 @@ try {
   await p.getByText('钥匙', { exact: true }).waitFor()
   console.log('在途修改已验证：原回合与下一回合分别使用各自的配置。')
   const fixture = path.join(root, '八卷作品')
-  await capture(process.platform === 'win32' ? 'python' : 'python3', [
-    'tests/recall_fixture.py',
-    fixture,
-  ])
+  const printed = await capture(
+    process.platform === 'win32' ? 'python' : 'python3',
+    ['tests/recall_fixture.py', fixture],
+    { env: { ...process.env, PYTHONIOENCODING: 'cp1252' } },
+  )
+  assert.equal(path.basename(printed.trimEnd()), path.basename(fixture))
   await desktop.evaluate(({ dialog }, dir) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
   }, fixture)
