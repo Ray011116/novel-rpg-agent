@@ -108,7 +108,6 @@ async function operate(name, input) {
       const brief = {
         genre: input.genre,
         scale: input.scale,
-        volumeLength: input.volumeLength,
         angle: input.angle,
         premise: input.premise,
       }
@@ -241,7 +240,7 @@ async function operate(name, input) {
       const view = await work(b.root, 'view')
       current(b, input, view)
       const p = checkProfile(profile(b, 'editor'), hosts)
-      const { sources, prompt } = editorialInput(
+      const { sources, prompt, continuations } = editorialInput(
         view,
         input.volume,
         input.slots,
@@ -253,8 +252,13 @@ async function operate(name, input) {
           receipts: [receipt],
         }),
       )
-      const text = decodeManuscript(await ask(p, prompt, controller.signal))
-      if (!text) throw Error('编辑返回了空稿')
+      const sections = [decodeManuscript(await ask(p, prompt, controller.signal))]
+      for (const continuation of continuations) {
+        const tail = sections.at(-1).slice(-1200)
+        const next = continuation + '\n本章上一段结尾（衔接，不复述）：\n' + tail
+        sections.push(decodeManuscript(await ask(p, next, controller.signal)))
+      }
+      const text = sections.join('\n\n')
       b.draft = {
         text,
         sources,
@@ -282,19 +286,13 @@ async function operate(name, input) {
       break
     }
     case 'export': {
-      const view = await work(b.root, 'view')
-      const pages = view.chapters.filter((p) => p.volume === input.volume)
-      if (!pages.length) throw Error('本卷还没有定稿')
+      const preview = input.preview === true
+      const result = await work(b.root, 'export', { volume: input.volume, preview })
       const pick = await dialog.showSaveDialog(win, {
-        defaultPath: '分卷成稿.md',
+        defaultPath: preview ? '分卷试读稿.md' : '分卷成稿.md',
         filters: [{ name: 'Markdown', extensions: ['md'] }],
       })
-      if (!pick.canceled)
-        await writeFile(
-          pick.filePath,
-          pages.map((p) => '## ' + p.chapter + '\n\n' + p.text).join('\n\n') +
-            '\n',
-        )
+      if (!pick.canceled) await writeFile(pick.filePath, result.text)
       break
     }
     default:

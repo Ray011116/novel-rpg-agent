@@ -16,10 +16,7 @@ const rules = () => craft('play.md', '## 一份全书提纲', '\u0000')
 const planFormat =
   'series 与 volumePlan 都是非空字符串，各不超过 10000 字。series 交代主问题、升级和能收束的条件。中篇分卷公路故事按约定卷数草拟不同目的地：每站写出当地的一段完整故事、它带给主线的具体变化，以及哪项早期伏笔有机会在终卷兑现。volumePlan 以约定的单卷篇幅为尺度，分别写出开场事件、本卷问题、数段相继改变人物处境的经历和卷末对全书的推进。几种处理同一事件的办法只算一段。涉及谜团时，定下局部成因与可分辨的证据。让所选题材的世界规律改变路线与代价。局部危机解决、失败落地或有人接手后，用其实际后果引出本卷下一段经历。本卷问题得到回答或玩家明确收卷时写余韵和下一程线索，自由行动可改写预想收束。'
 
-// Persist the shared Skill's ordinary plan text. Standard volumes first need a
-// usable arc beyond the opening errand; flexible and existing plans remain valid.
-const standardLength = '8–12 万汉字'
-const arcFormat = ' 本次需新备标准卷。另返回 volumeArc={question,stages:[{situation,consequence,plannedHan}],payoff}。至少两段先后可发展的不同事件，写出每段如何改变下一段的起点；每段列出足以展开的相遇、冲突和重要取舍。plannedHan 是预计能支撑的成稿汉字数，整数，全卷合计 80000 至 120000。发现某段只有一次操作却分到几万字时，重新设计经历。几个互斥解法不能充当先后阶段。payoff 写卷末可观察的主线推进。允许跳过或改写这些预想。'
+const arcFormat = ' 本次需新备标准卷。另返回 volumeArc={question,stages:[{situation,development,consequence,plannedChars}],payoff}。每个 stage 是一章完整叙事单元，章数不限。交代单元如何起势、转折、收束，以及怎样改变下一单元的起点；development 具体写这条路线实际可经历的场景、关键选择和余波，说明篇幅由哪些戏支撑。plannedChars 是预计能写出的正文非空白字符数（含标点），为正整数。沿一条可玩路线合计至少 80000，通常 8–12 万，可更长；互斥路线不可叠加预算。发现某段只有一次操作却分到几万字时，重新设计经历。几个互斥解法不能充当先后阶段。payoff 写卷末可观察的主线推进。允许跳过或改写这些预想。'
 
 class VolumePlanError extends Error {}
 
@@ -29,16 +26,16 @@ function withArc(proposal) {
     if (typeof value !== 'string' || !value.trim()) throw new VolumePlanError('卷纲缺少内容，请重新备卷')
     return value.trim()
   }
-  if (!Array.isArray(arc?.stages) || arc.stages.length < 2) throw new VolumePlanError('卷纲缺少发展阶段，请重新备卷')
+  if (!Array.isArray(arc?.stages) || arc.stages.length === 0) throw new VolumePlanError('卷纲缺少发展阶段，请重新备卷')
   const stages = arc.stages.map(s => {
-    if (!Number.isSafeInteger(s.plannedHan) || s.plannedHan <= 0) throw new VolumePlanError('卷纲缺少素材篇幅估算，请重新备卷')
-    return { situation: line(s.situation), consequence: line(s.consequence), plannedHan: s.plannedHan }
+    if (!Number.isSafeInteger(s.plannedChars) || s.plannedChars <= 0) throw new VolumePlanError('卷纲缺少素材篇幅估算，请重新备卷')
+    return { situation: line(s.situation), development: line(s.development), consequence: line(s.consequence), plannedChars: s.plannedChars }
   })
   if (new Set(stages.map(s => s.situation)).size !== stages.length) throw new VolumePlanError('卷纲阶段重复，请重新备卷')
-  const total = stages.reduce((sum, s) => sum + s.plannedHan, 0)
-  if (total < 80000 || total > 120000) throw new VolumePlanError('备卷篇幅与目标不符，请重新备卷')
-  return [line(proposal.volumePlan), '本卷问题：' + line(arc.question),
-    ...stages.map(s => s.situation + ' → ' + s.consequence + '（备戏估算 ' + s.plannedHan + ' 字）'), '全书进展：' + line(arc.payoff)].join('\n')
+  const total = stages.reduce((sum, s) => sum + s.plannedChars, 0)
+  if (!Number.isSafeInteger(total) || total < 80000) throw new VolumePlanError('备卷篇幅与目标不符，请重新备卷')
+  return ['本卷问题：' + line(arc.question),
+    ...stages.map(s => s.situation + '：' + s.development + ' → ' + s.consequence + '（备戏估算 ' + s.plannedChars + ' 字）'), '全书进展：' + line(arc.payoff)].join('\n')
 }
 
 async function privately(fn, signal) {
@@ -55,12 +52,11 @@ async function privately(fn, signal) {
 
 export async function openingPlans(profile, seed, signal, ask = generate) {
   return privately(async () => {
-    const standard = seed.facts?.some(f => f.key === 'book.volumeLength' && f.value === standardLength)
     const result = json(
       await ask(
         profile,
         '为已选定的公开开场备戏。返回 JSON，包含 series 和 volumePlan 以及下文要求的备卷字段。' +
-          planFormat + (standard ? arcFormat : '') +
+          planFormat + arcFormat +
           '\n' +
           rules() +
           '\n' +
@@ -70,9 +66,10 @@ export async function openingPlans(profile, seed, signal, ask = generate) {
     )
     return [
       ['plan.series', result.series],
-      ['plan.volume.01', standard ? withArc(result) : result.volumePlan],
+      ['plan.volume.01', result.volumePlan],
+      ['plan.units.01', withArc(result)],
     ].map(([key, value]) => {
-      if (typeof value !== 'string' || !value.trim() || value.length > 10000)
+      if (typeof value !== 'string' || !value.trim() || (key !== 'plan.units.01' && value.length > 10000))
         throw Error()
       return { key, value, audience: [], pinned: true }
     })
@@ -83,7 +80,7 @@ function gmPrompt(state, gm, performance) {
   const { cached, role, playerMemories, ...backstage } = gm
   return (
     '你担任幕后主持。返回 JSON，包含 cue、notes、discoveries、hiddenCheck。只在需要建立或修订提纲时填写相应备卷字段。' +
-    planFormat + (gm.volumeLength === standardLength && !gm.plans[gm.volumeKey] ? arcFormat : '') +
+    planFormat + (!gm.plans[gm.unitsKey] ? arcFormat + ' 若已有旧卷纲，沿用已发生事实并重新估算尚可发展的单元。' : '') +
     ' 先读 journey，它按本分支、本卷列出已经实际走过的局部问题及行动。相同焦点几幕无新局面时，直接结算所选办法，呈现可离开或转向的实质后果；尊重玩家明确要求细演。不要把离开一个物件视作自动结束整卷。本次裁定先落实已提交的行动、NPC的答复及普通步骤，再选一个新取舍交还玩家。如果同一物件已经反复检查，在本次给出能区分原因的发现、明确的失败代价或可实行的替代方案。汇总可一并处理的常规步骤。轻松旅途靠人物互相帮忙、出糗或争执和各地奇异习俗来表现。' +
     ' 玩家明确请知情者复述旧话时，若此人是 quote 的听众，请在 cue 中写出完整原话与说话人。保留承诺双方身份。' +
     ' 已有的总纲与本卷纲沿用，不必重写。在分支自己的事实基础上推演。换卷时如实录已改变通往终局的方式，可附 seriesRevision 写修订后完整总纲，保留已锁定的真相。旧卷没有展开的可能性不是正史。' +
@@ -150,7 +147,7 @@ export async function hostTurn(
       (proposal.notes?.length ?? 0) > 12
     )
       throw Error()
-    if (gm.volumeLength === standardLength && !gm.plans[gm.volumeKey]) proposal.volumePlan = withArc(proposal)
+    if (!gm.plans[gm.unitsKey]) proposal.unitPlan = withArc(proposal)
     return work(root, 'direction', { ...stamp, id: randomUUID(), proposal })
   }, signal)
   status('主持正在续写公开现场')

@@ -116,7 +116,19 @@ test('an original work hands off between desktop and the standalone CLI', async 
     text: '她收了票。',
     sources: ed.sources,
   })
-  assert.match((await skill('export', { volume: '第一卷' })).text, /她收了票/)
+  assert.match((await skill('export', { volume: '第一卷', preview: true })).text, /她收了票/)
+  const exported = () => work(root, 'export', { volume: '第一卷' })
+  await assert.rejects(exported(), /还差 79,995 字/)
+  assert.match((await work(root, 'export', { volume: '第一卷', preview: true })).text, /试读稿/)
+  const manuscript = (await work(root, 'view')).chapters.at(-1)
+  for (const count of [79999, 80000, 120001]) {
+    const body = '## 章题\n　' + '。'.repeat(count - 1) + '𠮷'
+    const head = (await skill('resume')).head
+    await skill('polish', { request: 'size-' + count, expected: head, slot: manuscript.slot, text: body })
+    assert.equal((await work(root, 'view')).chapters.at(-1).bodyCharacters, count)
+    if (count < 80000) await assert.rejects(exported(), /还差 1 字/)
+    else assert.ok((await exported()).text.includes(body.trim()))
+  }
   await skill('fork', { name: '旁线' })
   await skill('switch', { branch: '旁线' })
   v = await work(root, 'view')

@@ -20,16 +20,18 @@ test('volume target, chapter arc, opening risk and changing card state survive a
   const ask = data => async () => JSON.stringify(data)
   await assert.rejects(openingPlans({}, seed, undefined, ask(brief)), /卷纲缺少发展阶段/)
   const flexible = decodeOpening(raw, { genre: '日常', scale: '一卷', volumeLength: '篇幅随故事' })
-  assert.equal((await openingPlans({}, flexible, undefined, ask(brief)))[1].value, brief.volumePlan)
-  const arc = { question: '哪条路能通航', stages: [{ situation: '渡船停运', consequence: '转走山道', plannedHan: 40000 },
-    { situation: '山口的约定', consequence: '获得领航人', plannedHan: 40000 }], payoff: '航图有了下一站' }
-  const short = { ...arc, stages: arc.stages.map(s => ({ ...s, plannedHan: 2200 })) }
+  await assert.rejects(openingPlans({}, flexible, undefined, ask(brief)), /卷纲缺少发展阶段/)
+  const arc = { question: '哪条路能通航', stages: [{ situation: '渡船停运', development:'走访两岸、商议条件并承担绕行的代价', consequence: '转走山道', plannedChars: 40000 },
+    { situation: '山口的约定', development:'走访两岸、商议条件并承担绕行的代价', consequence: '获得领航人', plannedChars: 40000 }], payoff: '航图有了下一站' }
+  const long = { ...arc, stages: [{ ...arc.stages[0], plannedChars: 120001 }] }
+  assert.match((await openingPlans({}, seed, undefined, ask({ ...brief, volumeArc: long })))[2].value, /120001/)
+  const short = { ...arc, stages: arc.stages.map(s => ({ ...s, plannedChars: 2200 })) }
   await assert.rejects(openingPlans({}, seed, undefined, ask({ ...brief, volumeArc: short })), /备卷篇幅与目标不符/)
   const plans = await openingPlans({}, seed, undefined, ask({ ...brief, volumeArc: arc }))
   await work(root, 'create', { title: seed.title, seed: { ...seed, facts: [...seed.facts, ...plans] } })
   let v = await work(root, 'view')
   assert.deepEqual(v.checks, [check])
-  assert.equal(v.volumeLength, '8–12 万汉字')
+  assert.equal(v.volumeMinimum, 80000)
   assert.ok(!JSON.stringify(v).includes(arc.payoff))
   let n = 0
   const stamp = () => ({ head: v.head, branch: v.branch, id: 'step-' + ++n })
@@ -38,17 +40,19 @@ test('volume target, chapter arc, opening risk and changing card state survive a
     v = await work(root, 'view')
     await work(root, 'record', { ...stamp(), result: { scene: '湿信已经上船。', choices, changes: [],
       beat: { focus: i < 2 ? '渡河' : '新航路', outcome: '湿信已经上船。' },
+      chapter: i === 2 ? '新航路' : undefined,
       cardUpdates: i ? [] : [{ group: '委托', label: '湿信', value: '已经上船' }] } })
     v = await work(root, 'view')
   }
   assert.equal(v.fields.find(f => f.label === '湿信').value, '已经上船')
+  assert.deepEqual(v.scenes.slice(-4).map(s => s.chapter), Array(4).fill('新航路'))
   assert.deepEqual(v.checks, [])
   await work(root, 'act', { ...stamp(), intent: '上岸' })
   v = await work(root, 'view')
   const gm = await work(root, 'backstage', stamp())
   assert.equal(gm.journey.scenesPlayed, 7)
   assert.deepEqual(gm.journey.stages.map(s => [s.focus, s.first, s.last]), [['渡河', 2, 3], ['新航路', 4, 7]])
-  assert.ok(gm.plans[gm.volumeKey].includes(arc.payoff))
+  assert.ok(gm.plans[gm.unitsKey].includes(arc.payoff))
   assert.equal((await work(root, 'view')).head, v.head)
   assert.ok(!editorialInput(v, '第一卷').prompt.includes(arc.payoff))
 })
@@ -78,7 +82,7 @@ test('private plans, character knowledge, rolls and a disclosure survive a cross
   const disclosed = '柜底露出一枚车票'
   await work(root, 'create', { title: '月背电台' })
   const plans = await openingPlans({}, {}, undefined, async () =>
-    JSON.stringify({ series, volumePlan: oldRoute }),
+    JSON.stringify({ series, volumePlan: oldRoute, volumeArc: { question: '目的地', stages: [{ situation: '冒险', development:'走访两岸、商议条件并承担绕行的代价', consequence: '局势改变', plannedChars: 80000 }], payoff: '到站' } }),
   )
   let v = await work(root, 'view')
   await native('note', {
@@ -107,7 +111,7 @@ test('private plans, character knowledge, rolls and a disclosure survive a cross
     work(root, 'direction', {
       ...stamp(v),
       id: 'bad-cue',
-      proposal: { volumePlan: '卷纲草案', cue: series },
+      proposal: { volumePlan: '卷纲草案', unitPlan: '各单元估算', cue: series },
     }),
     /未揭晓/,
   )
@@ -142,7 +146,7 @@ test('private plans, character knowledge, rolls and a disclosure survive a cross
         assert.ok(prompt.includes(secret))
       return JSON.stringify({
         cue: disclosed,
-        volumePlan: '两条新路',
+        volumePlan: '两条新路', volumeArc: { question: '目的地', stages: [{ situation: '冒险', development:'走访两岸、商议条件并承担绕行的代价', consequence: '局势改变', plannedChars: 80000 }], payoff: '到站' },
         seriesRevision: '沿海路达成原来的终局',
         discoveries: [disclosed],
         notes: [{ text: '夏认出了签名', knownBy: ['夏'] }],

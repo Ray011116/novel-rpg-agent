@@ -60,7 +60,7 @@ test('volume eight: actual recipient prompts, durable sources, fork and standalo
         assert.equal(prompt.includes('仓底压着红封。'), !before)
         return JSON.stringify({
           series: '重逢',
-          volumePlan: '交接',
+          volumePlan: '交接', volumeArc: { question: '目的地', stages: [{ situation: '冒险', development:'走访两岸、商议条件并承担绕行的代价', consequence: '局势改变', plannedChars: 80000 }], payoff: '到站' },
           cue: '两人站在站台上。',
         })
       }

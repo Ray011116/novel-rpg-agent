@@ -49,6 +49,16 @@ test('Windows launch selects npm script or native executable in paths containing
     [exe],
   )
 })
+test('long material remains one chapter with lossless ordered source segments', () => {
+  const text = '甲，𠮷。'.repeat(18000)
+  const state = { scenes: [{ text, slot: 's', source: 'r', volume: '卷' }], chapters: [] }
+  const draft = editorialInput(state, '卷')
+  const parts = [draft.prompt, ...draft.continuations].map(s => s.split('\n公开场景\n').at(-1))
+  assert.ok(parts.length > 1)
+  assert.equal(parts.join('').trim(), text)
+  assert.deepEqual(draft.sources, [{ slot: 's', revision: 'r' }])
+})
+
 test('choice, persisted die, retry, public card and sourced chapter survive process restarts', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'novelrpg-tests-'))
   t.after(() => rm(root, { recursive: true, force: true }))

@@ -48,7 +48,7 @@ function boundedText(value, name, max) {
 
 const publicChecks = '逐项检查可选行动。结果不确定且成败会改变后续时，在 checks 给出 {choice,rank,modifier,dc,stakes,basis}。choice 须与选项原文一致，rank 取 0/2/4/6，modifier 为 -5 到 5，dc 取 8/12/16/20。说明熟练和情境依据、成功与失败的不同后果，交给玩家在行动前决定。有把握的常规操作直接结算；所有建议都无实质风险时填 []。'
 
-const volumeLength = (input) => boundedText(input.volumeLength ?? '8–12 万汉字', '单卷篇幅', 80)
+const volumeLength = '通常 8–12 万字，含标点，至少 8 万字，可更长'
 
 export function openingPrompt(input) {
   const genre = boundedText(input.genre, '题材', 100),
@@ -67,7 +67,7 @@ export function openingPrompt(input) {
     publicChecks + '\n' +
     craft('presets.md', '题材可以自由命名', '## 建卡与查看') +
     '\n玩家的开团约定\n' +
-    JSON.stringify({ genre, scale, volumeLength: volumeLength(input), angle, premise })
+    JSON.stringify({ genre, scale, volumeLength, angle, premise })
   )
 }
 
@@ -110,12 +110,12 @@ export function decodeOpening(raw, input) {
     rows.push({ group, label, key })
     facts.push({ key, value, audience: ['player'] })
   }
-  facts.push({ key: 'book.volumeLength', value: volumeLength(input), audience: ['player'], pinned: true })
+  facts.push({ key: 'book.volumeLength', value: volumeLength, audience: ['player'], pinned: true })
   if (checks.length) facts.push({ key: 'desk.checks', value: checks, audience: ['player'] })
   facts.unshift({ key: 'sheet.player', value: rows, audience: ['player'] })
   return {
     title,
-    setting: [input.genre, input.scale, '单卷成书目标：' + volumeLength(input), input.premise, setting]
+    setting: [input.genre, input.scale, '单卷成书目标：' + volumeLength, input.premise, setting]
       .filter(Boolean)
       .join('\n\n'),
     opening,
@@ -140,13 +140,14 @@ export function playPrompt(state, references = [], discoveries = []) {
       ...(state.memory || []).filter((f) => !f.pinned).slice(-48),
     ].map((f) => f.value),
     companions: state.companions,
+    chapter: state.pending?.newVolume ? undefined : state.scenes.at(-1)?.chapter,
     action: state.pending,
   }
   return (
     '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。写到已提交行动与条件分支的后果落地。重要交锋写足反应，普通检修、等待或赶路可以一笔带过，跨到值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
     '只返回 JSON 对象，含 scene（现场正文，不含菜单），choices（三个做法不同的具体行动字符串，自定义项由客户端补），changes（已发生的数值增减，数组成员仅含 key 与整数 delta，无变化填 []）。仅能调整卡上已经存在的数字或 current/max 资源。不要擅自补齐未知属性。\n' +
     '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。正文回答了卡片上待定的事项，就按原 group 和 label 覆写该项，包括成功、错过或交接。已有数值只用 changes。无需变化时留空。\n' +
-    '可附 beat={focus,outcome}。focus 沿用本卷同一局部问题的短名称；outcome 摘录 scene 中一句已经发生的公开变化。只记结果，续幕将据此判断是否仍在原地。旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
+    '只有现场已经进入另一段独立经历时，才用 chapter 给新单元一个无剧透的公开章名。上一件事的常规步骤、普通换场或一次选择仍在原章，省略 chapter 即沿用原章。可附 beat={focus,outcome}。focus 沿用本卷同一局部问题的短名称；outcome 摘录 scene 中一句已经发生的公开变化。只记结果，续幕将据此判断是否仍在原地。旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
     publicChecks + '\n新卷从已发生的后果切入。\n' +
     '有人作证时把“谁亲历哪件事、谁听谁转述”写进 summary；heardBy 包含实际说出这段话的具名角色。只依据本幕演出的内容登记新记忆。若玩家请知情者复述原话且现场材料已经核实，请让这句话逐字出现在对白中，读清 summary 里是谁向谁承诺。已明确兑现旧承诺时，可用 settled 数组给出 references 中该承诺的 key。到达新地点时用 location 写玩家已确认的地名，供下次重逢取材。\n' +
     '写完 scene 再拟菜单。先让被问的人实际回答，让已承诺去做的事落到结果；把道具持有人、人物是否已经抵达、亲耳听见与转述分别核对。选项里用到的新证据必须先在 scene 中让玩家看见或听见。删掉上一幕已经证伪或已经执行完的办法。若正文中呈现了 discoveries 中的事实，附 reveals 数组，每项 {index,excerpt}，index 从 1 开始，excerpt 是本幕正文中呈现这件事的完整原句。\n' +
@@ -269,6 +270,7 @@ export function decodeScene(raw) {
   return {
     scene: data.scene.trim(),
     beat: data.beat,
+    chapter: data.chapter == null ? undefined : boundedText(data.chapter, '公开章名', 120),
     reveals: Array.isArray(data.reveals) ? data.reveals.filter(r =>
       Number.isSafeInteger(r?.index) && r.index > 0 && typeof r.excerpt === 'string' &&
       r.excerpt.trim() && data.scene.includes(r.excerpt)) : [],
@@ -300,24 +302,34 @@ export function editorialInput(state, volume, selected) {
   const earlier = new Set(all.slice(0, all.indexOf(pages[0])).map(p => p.slot))
   const previous = state.chapters?.filter(p => p.volume === volume && p.sources?.length &&
     p.sources.every(s => earlier.has(s.slot))).at(-1)
-  const excerpts = pages
-    .map((p) =>
-      p.intent
-        ? '玩家的行动和原话（以随后的实录为准）\n' +
-          p.intent +
-          '\n现场\n' +
-          p.text
-        : p.text,
-    )
-    .join('\n\n——\n\n')
-  if (excerpts.length > 64000)
-    throw Error('所选素材超过 64000 字，请按章选择场景')
-  return {
-    sources: pages.map((p) => ({ slot: p.slot, revision: p.source })),
-    prompt:
+  const parts = []
+  const limit = 24000
+  let part = ''
+  for (const page of pages) {
+    const excerpt = page.intent
+      ? '玩家的行动和原话（以随后的实录为准）\n' + page.intent + '\n现场\n' + page.text
+      : page.text
+    if (part && part.length + excerpt.length > limit) {
+      parts.push(part)
+      part = ''
+    }
+    for (const paragraph of excerpt.split('\n')) {
+      // Preserve the complete source, including long paragraphs and astral characters.
+      for (const char of paragraph + '\n') {
+        if (part.length + char.length > limit) {
+          parts.push(part)
+          part = ''
+        }
+        part += char
+      }
+    }
+    part += '\n'
+  }
+  if (part.trim()) parts.push(part)
+  const instructions =
       '将以下亲历场景重组为一章中文轻小说，保持视角与人物声音一致，保留关键对白。只返回一个 JSON 对象，text 字段放完整小说正文，用换行分段。去掉菜单、骰值和界面提示，忠于已发生的事实。全部素材已附在下方。\n\n' +
-      '本卷单卷目标：' + (state.volumeLength || '沿用作品已有约定') +
-      '。这是全卷的目标；本章仅使用所选素材。实录不足时忠实写短。' +
+      '本卷单卷目标：' + volumeLength +
+      '。一个独立叙事单元成一章，保留关键行动、选择、转折与余韵。素材不足时如实写试读稿。' +
       '\n本卷此前定稿的最后一段（仅供衔接）：' +
       (previous?.text || '').slice(-900) + '\n' +
       craft('writing.md', '对照这卷约定的目标', '## 首读、核实和交稿') +
@@ -325,7 +337,11 @@ export function editorialInput(state, volume, selected) {
       craft('writing.md', '1. 从头只读成稿', '3. 定稿时') +
       '\n公开写作约定\n' +
       (state.setting || '').slice(0, 8000) +
-      '\n公开场景\n' +
-      excerpts,
-  }
+      '\n'
+  const prompts = parts.map((text, i) => instructions +
+    (parts.length > 1 ? '当前是同一章的第 ' + (i + 1) + '/' + parts.length +
+      ' 段素材。仅写本段，不加章题；中间段接续行动，最后一段再收束。\n' : '') +
+    '\n公开场景\n' + text)
+  return { sources: pages.map(p => ({ slot: p.slot, revision: p.source })),
+    prompt: prompts[0], continuations: prompts.slice(1) }
 }

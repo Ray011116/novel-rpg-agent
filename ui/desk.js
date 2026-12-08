@@ -147,9 +147,7 @@ function setupView() {
     '<label>全书卷数 ' +
     sel('scale', ['1 卷短篇', '4–8 卷中篇', '6–8 卷中篇', '不限卷长篇'], brief.scale) +
     '</label>' +
-    '<label>单卷正文目标 <input id="volume-length" list="volume-lengths" maxlength="80" value="' +
-    esc(brief.volumeLength || '8–12 万汉字') +
-    '"><datalist id="volume-lengths"><option value="8–12 万汉字"><option value="篇幅随故事"></datalist></label>' +
+    '<p>每卷正文含标点至少 8 万字，通常 8–12 万字，可更长。一个独立叙事单元成一章。</p>' +
     '<label>自带设定、主角或文风（可选）<textarea id="premise" rows="3" maxlength="10000" placeholder="例如：我是深空邮局的见习投递员。">' +
     esc(brief.premise) +
     '</textarea></label>' +
@@ -459,8 +457,9 @@ function edit() {
   const available = v.scenes.filter(p => p.volume === vol && !used.has(p.slot))
   const nextChapter = available.findIndex(p => p.chapter !== available[0].chapter)
   const selected = new Set((nextChapter < 0 ? available : available.slice(0, nextChapter)).map(p => p.slot))
-  const han = pages => pages.filter(p => p.volume === vol)
-    .reduce((count, p) => count + (p.text.replace(/^ {0,3}#{1,6}(?:[ \t]|$).*$/gm, '').match(/[\p{Unified_Ideograph}〇\uF900-\uFAFF\u{2F800}-\u{2FA1F}]/gu) || []).length, 0)
+  const count = pages => pages.filter(p => p.volume === vol).reduce((n, p) => n + p.bodyCharacters, 0)
+  const written = count(v.chapters)
+  const remaining = Math.max(0, v.volumeMinimum - written)
   const draft = state.draft,
     here = draft?.volume === vol && draft?.branch === v.branch
   return (
@@ -468,9 +467,9 @@ function edit() {
     vols.map((x) => option(x, x, vol)).join('') +
     '</select></label><p>从本卷 ' +
     v.scenes.filter((x) => x.volume === vol).length +
-    ' 幕公开实录整理章节。单卷目标：' + esc(v.volumeLength || '沿用作品已有约定') +
-    '。本卷实录 ' + han(v.scenes) + ' 汉字，已定稿 ' + han(v.chapters) +
-    ' 汉字。素材不足时可以继续游玩，也可以直接编为短卷。</p>' +
+    ' 幕公开实录整理章节。本卷实录 ' + count(v.scenes).toLocaleString() +
+    ' 字，已定稿 ' + written.toLocaleString() + ' 字（含标点）。' +
+    (remaining ? '距正式成卷还差 ' + remaining.toLocaleString() + ' 字。' : '已达到成卷篇幅。') + '</p>' +
     '<details id="source-list"><summary>选择本章素材</summary>' +
     v.scenes
       .filter((x) => x.volume === vol)
@@ -509,7 +508,7 @@ function edit() {
       )
       .join('') +
     (v.chapters.some((x) => x.volume === vol)
-      ? button('导出本卷 Markdown', 'export')
+      ? (remaining ? button('导出试读稿', 'preview') : button('导出本卷 Markdown', 'export'))
       : '<p class="muted">本卷还没有定稿章节。</p>') +
     '</article>'
   )
@@ -878,7 +877,6 @@ document.addEventListener('click', async (e) => {
     setupBrief = {
       genre,
       scale: $('#scale').value,
-      volumeLength: $('#volume-length').value.trim() || '8–12 万汉字',
       angle: $('#angle').value,
       premise: $('#premise').value,
     }
@@ -1006,7 +1004,7 @@ document.addEventListener('click', async (e) => {
         task('publish', { ...stamp(), chapter: d.get('chapter') })
       },
     )
-  if (a === 'export') return task('export', { volume: volume() })
+  if (a === 'export' || a === 'preview') return task('export', { volume: volume(), preview: a === 'preview' })
 })
 document.addEventListener('change', (e) => {
   if (e.target.id === 'performer') $('#witness-label').hidden = !e.target.value

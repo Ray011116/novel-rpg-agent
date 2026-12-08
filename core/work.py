@@ -21,7 +21,7 @@ from engine import (
     snapshot,
     trail,
 )
-from story import character_sheet, packet, personal_note, recall, run
+from story import MIN_VOLUME_CHARS, body_characters, require_complete_volume, character_sheet, packet, personal_note, recall, run
 
 
 def view(root, db, branch, for_host=False):
@@ -93,6 +93,8 @@ def view(root, db, branch, for_host=False):
                     entry["beat"] = {"focus": place, "outcome": summaries[-1][:240]}
         if page["slot"] in recent_slots:
             entry["context"] = entry["text"] if trusted or scoped else "\n".join(summaries)
+        if not for_host:
+            entry["bodyCharacters"] = body_characters(entry["text"])
         entry["citations"] = next((f["value"] for f in original
                                    if f["key"] == "desk.citations" and allowed(f, "player")), [])
         if page.get("source_type") == "edition":
@@ -175,7 +177,7 @@ def view(root, db, branch, for_host=False):
     memory = [
         {"key": f["key"], "value": f["value"], "pinned": bool(f.get("pinned"))}
         for f in visible
-        if not personal_note(f) and f["key"] not in card_keys and f["key"] != "pace.beat"
+        if not personal_note(f) and f["key"] not in card_keys and f["key"] not in ("pace.beat", "book.volumeLength")
         and not f["key"].startswith(("ui.", "desk.", "sheet."))
     ]
     setting_file = root / "设定.md"
@@ -196,8 +198,7 @@ def view(root, db, branch, for_host=False):
         fields=sheet["fields"],
         companions=companions,
         memory=memory,
-        volumeLength=next((f["value"] for f in visible if f["key"] == "book.volumeLength"
-                           and isinstance(f["value"], str)), None),
+        volumeMinimum=MIN_VOLUME_CHARS,
         setting=setting,
     )
 
@@ -284,8 +285,9 @@ def backstage(db, state):
         priorBackgroundRoll=facts.get("backstage.roll." + pending, {}).get("value"),
         volume=volume,
         volumeKey=volume_key,
+        unitsKey=f"plan.units.{ordinal:02}",
         journey=volume_journey(state["scenes"], volume),
-        volumeLength=state["volumeLength"],
+        volumeMinimum=state["volumeMinimum"],
         plans=plans,
         role=role,
         recollections=[dict(m, audience=facts[m["key"]]["audience"]) for m in memories("gm")],
@@ -308,11 +310,11 @@ def save_direction(root, db, branch, state, req, common):
     require(not gm["cached"], "本幕已完成幕后筹备")
     proposal = req["proposal"]
     facts = []
-    for field, key in (("series", "plan.series"), ("volumePlan", gm["volumeKey"])):
+    for field, key in (("series", "plan.series"), ("volumePlan", gm["volumeKey"]), ("unitPlan", gm["unitsKey"])):
         if key not in gm["plans"]:
             value = proposal.get(field)
             require(
-                isinstance(value, str) and 0 < len(value.strip()) <= 10000,
+                isinstance(value, str) and value.strip() and (field == "unitPlan" or len(value) <= 10000),
                 "缺少完整的全书纲或卷纲",
             )
             facts.append(dict(key=key, value=value, audience=[], pinned=True))
@@ -468,7 +470,7 @@ def command(root, req):
                             dict(key="desk.narration", value=True, audience=["player"])],
                             op="init", session=True, title=req["title"]))
     with closing(connect(root)) as db:
-        db.execute("BEGIN" if op in ("view", "backstage") else "BEGIN IMMEDIATE")
+        db.execute("BEGIN" if op in ("view", "backstage", "export") else "BEGIN IMMEDIATE")
         if op == "usage-add":
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_usage(
                 id TEXT PRIMARY KEY, volume TEXT NOT NULL, input INTEGER, output INTEGER, cached INTEGER)""")
@@ -481,7 +483,17 @@ def command(root, req):
             return {"ok": True}
         active = db.execute("SELECT value FROM meta WHERE name='active'").fetchone()
         branch = active[0] if active else "main"
-        state = view(root, db, branch, for_host=op != "view")
+        state = view(root, db, branch, for_host=op not in ("view", "export"))
+        if op == "export":
+            volume = req["volume"]
+            chapters = [p for p in state["chapters"] if p["volume"] == volume]
+            require(chapters, "本卷还没有定稿章节")
+            preview = req.get("preview") is True
+            if not preview:
+                require_complete_volume(volume, sum(p["bodyCharacters"] for p in chapters))
+            title = "# " + volume + (" · 试读稿" if preview else "")
+            sections = ["## " + p["chapter"] + "\n\n" + p["text"] for p in chapters]
+            return {"text": "\n\n".join([title, *sections]) + "\n"}
         if op == "view":
             state["usage"] = usage_totals(db)
             return state
@@ -702,6 +714,7 @@ def command(root, req):
                     op="record",
                     action=pending["action"],
                     text=result["scene"],
+                    **({"chapter": result["chapter"]} if result.get("chapter") else {}),
                     choices=result["choices"],
                     facts=changes,
                     **(
