@@ -347,7 +347,8 @@ function play() {
     '<div class="rule"></div>' +
     (p
       ? p.private
-        ? '<p>这一幕有幕后结算，请先用独立 Skill 完成。</p>'
+        ? '<p>本幕的幕后行动已保存。</p>' +
+          button('继续生成这一幕', 'resume', 'class="primary"')
         : '<h3>已保存的行动</h3><p>' +
           esc(p.intent) +
           '</p>' +
@@ -366,13 +367,20 @@ function play() {
         '</b>都不满意，自行输入</button></div><div class="action-box"><label for="intent">自由行动或对白</label><textarea id="intent" rows="2" maxlength="4000" placeholder="你打算怎么做？">' +
         esc(freeText) +
         '</textarea>' +
-        '<details id="dice"><summary>本地 d20 检定</summary><label><input type="checkbox" id="roll-on"> 本次行动掷骰</label><label>难度 <select id="dc">' +
+        '<details id="dice"><summary>本地 d20 检定</summary><label><input type="checkbox" id="roll-on"> 本次行动掷骰</label><label><input type="checkbox" id="hidden-roll"> 暗骰（仅主持看见结果）</label><label>难度 <select id="dc">' +
         [8, 12, 16, 20].map((n) => option(n, n, 12)).join('') +
         '</select></label><label>熟练度 <select id="rank">' +
         [0, 2, 4, 6].map((n) => option(n, '+' + n, 0)).join('') +
         '</select></label><label>情境修正 <select id="modifier">' +
         Array.from({ length: 11 }, (_, i) => option(i - 5, i - 5, 0)).join('') +
         '</select></label><label>成功与失败的后果<input id="stakes" placeholder="例如：成功赶上船，失败留在岸上"></label></details>' +
+        (Object.keys(v.companions).length
+          ? '<label>本幕配角 <select id="performer"><option value="">主持代演</option>' +
+            Object.keys(v.companions)
+              .map((name) => option(name, name, ''))
+              .join('') +
+            '</select></label><label id="witness-label" hidden>对方当场看见或听见了什么（可选）<input id="witness" maxlength="600"></label>'
+          : '') +
         '<details><summary>下一幕开始新卷</summary><label><input id="new-vol-on" type="checkbox"> 将本行动作为新卷开场</label><label>卷名 <input id="new-vol" maxlength="120" value="第' +
         (new Set(v.scenes.map((x) => x.volume)).size + 1) +
         '卷"></label></details>' +
@@ -709,6 +717,7 @@ async function act(intent, suggestion) {
     }
     roll = {
       stakes,
+      hidden: $('#hidden-roll').checked,
       dc: Number($('#dc').value),
       rank: Number($('#rank').value),
       modifier: Number($('#modifier').value),
@@ -718,7 +727,19 @@ async function act(intent, suggestion) {
     ? $('#new-vol').value.trim()
     : undefined
   const send = (roll) =>
-    task('play', { ...stamp(), intent, roll, newVolume }, '正在保存行动…', true)
+    task(
+      'play',
+      {
+        ...stamp(),
+        intent,
+        roll,
+        newVolume,
+        performer: $('#performer')?.value,
+        witnessed: $('#witness')?.value,
+      },
+      '正在保存行动…',
+      true,
+    )
   if (!roll && suggestion) {
     form(
       '行动前的公开判定',
@@ -903,6 +924,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'export') return task('export', { volume: volume() })
 })
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'performer') $('#witness-label').hidden = !e.target.value
   if (e.target.id === 'genre')
     $('#genre-own').hidden = e.target.value !== '自定或混合题材'
   if (e.target.id === 'actor') {

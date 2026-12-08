@@ -25,7 +25,7 @@ export async function work(root, op, params = {}) {
   )
 }
 
-function craft(file, from, until) {
+export function craft(file, from, until) {
   const bundled = new URL('./rules/' + file, import.meta.url)
   const source = existsSync(fileURLToPath(bundled))
     ? bundled
@@ -129,7 +129,7 @@ export function playPrompt(state) {
   return (
     '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。用三到六个自然段还原在场者的反应，停在值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
     '只返回 JSON 对象，含 scene（现场正文，不含菜单），choices（三个做法不同的具体行动字符串，自定义项由客户端补），changes（已发生的数值增减，数组成员仅含 key 与整数 delta，无变化填 []）。仅能调整卡上已经存在的数字或 current/max 资源。不要擅自补齐未知属性。\n' +
-    '可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
+    '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
     '下轮建议行动若结果不确定且有实质代价，可附 checks 数组，每项 {choice,rank,modifier,dc,stakes,basis}。choice 是对应选项的完整原文，rank 从实际卡项取 0/2/4/6，modifier 为 -5 到 5，dc 为 8/12/16/20，stakes 写明成功失败各自后果，basis 交代熟练度和修正的来历。普通行动免掷。新卷从已发生的后果切入。\n' +
     craft('roles.md', '一次出场的人物', '\u0000') +
     '\n' +
@@ -194,6 +194,19 @@ export function decodeScene(raw) {
     cardUpdates.length > 12
   )
     throw Error('公开状态记录格式无效')
+  const contacts = data.contacts ?? []
+  if (
+    !Array.isArray(contacts) ||
+    contacts.length > 8 ||
+    contacts.some(
+      (x) =>
+        typeof x !== 'string' ||
+        !x.trim() ||
+        x.length > 80 ||
+        ['gm', 'player', '*'].includes(x.trim()),
+    )
+  )
+    throw Error('配角姓名格式无效')
   const checks = data.checks ?? []
   if (
     !Array.isArray(checks) ||
@@ -218,6 +231,7 @@ export function decodeScene(raw) {
     changes: data.changes,
     memories,
     cardUpdates,
+    contacts: [...new Set(contacts.map((x) => x.trim()))],
     checks,
   }
 }

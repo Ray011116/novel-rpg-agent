@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { openingPlans, hostTurn } from '../core/hosting.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -7,9 +8,7 @@ import { addUserBinPaths } from '../core/platform.js'
 import { cleanProfile, checkProfile, discover, generate } from '../core/cli.js'
 import {
   decodeManuscript,
-  decodeScene,
   editorialInput,
-  playPrompt,
   openingPrompt,
   decodeOpening,
   work,
@@ -124,7 +123,13 @@ async function operate(name, input) {
         throw Error('开团草案已变化')
       const { seed } = store.setup
       const root = path.join(app.getPath('userData'), 'works', randomUUID())
-      await work(root, 'create', { title: seed.title, seed })
+      const p = checkProfile(profile({ profiles: store.defaults }, 'gm'), hosts)
+      notify('主持正在准备全书纲和第一卷')
+      const plans = await openingPlans(p, seed, controller.signal)
+      await work(root, 'create', {
+        title: seed.title,
+        seed: { ...seed, facts: [...seed.facts, ...plans] },
+      })
       delete store.setup
       await register(root)
       break
@@ -184,32 +189,22 @@ async function operate(name, input) {
       const view = await work(b.root, 'view')
       const stamp = current(b, input, view)
       const p = checkProfile(profile(b, 'gm'), hosts)
-      if (view.pending?.private)
-        throw Error('这一幕有幕后待结算，请先在独立 Skill 中完成')
-      const action =
-        view.pending ||
-        (await work(b.root, 'act', {
+      let saved = view
+      if (!view.pending) {
+        const action = await work(b.root, 'act', {
           ...stamp,
           intent: input.intent,
           newVolume: input.newVolume,
           roll: input.roll,
-        }))
-      const saved = await work(b.root, 'view')
-      if (
-        saved.branch !== stamp.branch ||
-        !saved.pending ||
-        saved.pending.private ||
-        saved.pending.action !== (action.head || action.action)
-      )
-        throw Error('待结算行动已变化，请刷新')
+          performer: input.performer,
+          witnessed: input.witnessed,
+        })
+        saved = await work(b.root, 'view')
+        if (saved.head !== action.head || saved.branch !== stamp.branch)
+          throw Error('现场已变化，请刷新')
+      }
       notify('行动已保存 · 主持正在续写')
-      const text = await generate(p, playPrompt(saved), controller.signal)
-      await work(b.root, 'record', {
-        head: saved.head,
-        branch: saved.branch,
-        id: randomUUID(),
-        result: decodeScene(text),
-      })
+      await hostTurn(b.root, saved, p, controller.signal, generate, notify)
       break
     }
     case 'draft': {

@@ -3,14 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
+import { hostTurn } from '../core/hosting.js'
 import { generate } from '../core/cli.js'
-import {
-  decodeManuscript,
-  decodeScene,
-  editorialInput,
-  playPrompt,
-  work,
-} from '../core/story.js'
+import { decodeManuscript, editorialInput, work } from '../core/story.js'
 
 const root = await mkdtemp(path.join(tmpdir(), 'novelrpg-smoke-'))
 try {
@@ -23,23 +18,16 @@ try {
     intent: '我把灯移到一边，问她叫什么名字。',
   })
   v = await work(root, 'view')
-  const scene = decodeScene(
-    await generate(
-      { provider: 'codex', model: 'gpt-6-luna', effort: 'low' },
-      playPrompt(v),
-    ),
-  )
-  await work(root, 'record', {
-    branch: v.branch,
-    head: v.head,
-    id: 'live-2',
-    result: scene,
+  await hostTurn(root, v, {
+    provider: 'codex',
+    model: 'gpt-6-luna',
+    effort: 'low',
   })
   v = await work(root, 'view')
   assert.equal(v.scenes.length, 2)
   console.log(
     'Luna 已完成现场，字数',
-    scene.scene.length,
+    v.scenes.at(-1).text.length,
     '选项数',
     v.choices.length,
   )

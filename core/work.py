@@ -1,4 +1,4 @@
-"""Desktop commands over the pinned NovelRPG engine. Only player-visible data leaves this process."""
+"""Desktop commands over the pinned NovelRPG engine. Keep privileged queries separate from the player projection."""
 
 import json
 import sys
@@ -17,9 +17,10 @@ from engine import (
     checked_page,
     connect,
     require,
+    resolve_roll,
     snapshot,
 )
-from story import character_sheet, run
+from story import character_sheet, packet, run
 
 
 def view(root, db, branch):
@@ -32,7 +33,8 @@ def view(root, db, branch):
         path = (root / page["file"]).resolve()
         require(root in path.parents, "存档引用了作品目录外的文件")
         action = actions.get(page.get("action"), {})
-        if action.get("private"):
+        published = facts.get("desk.scene." + str(page.get("action")), {})
+        if action.get("private") and published.get("source") != page["source"]:
             continue
         entry = {k: page[k] for k in ("slot", "source", "volume", "chapter")}
         entry["text"] = checked_page(root, db, page)
@@ -108,7 +110,7 @@ def view(root, db, branch):
         )
         if key.startswith("character:"):
             actor = key[len("character:") :]
-        if actor and actor != "player" and actor not in companions:
+        if actor and actor not in ("gm", "player", "*") and actor not in companions:
             card = character_sheet(db, head, actor)["fields"]
             if card:
                 companions[actor] = card
@@ -138,6 +140,181 @@ def view(root, db, branch):
         memory=memory,
         setting=setting,
     )
+
+
+def backstage(db, state):
+    facts, _, actions, pending = snapshot(db, state["head"])
+    require(pending, "本幕没有待结算行动")
+    action = actions[pending]
+    action_facts = {f["key"]: f["value"] for f in action["facts"]}
+    volume = action_facts.get("desk.newVolume") or (
+        state["scenes"][-1]["volume"] if state["scenes"] else "第一卷"
+    )
+    volumes = list(dict.fromkeys(p["volume"] for p in state["scenes"]))
+    ordinal = volumes.index(volume) + 1 if volume in volumes else len(volumes) + 1
+    volume_key = f"plan.volume.{ordinal:02}"
+    cache = facts.get("desk.direction", {})
+    secrets = [
+        f
+        for f in facts.values()
+        if not allowed(f, "player")
+        and f["value"] is not None
+        and not f["key"].startswith(("desk.", "plan."))
+    ]
+    plans = {
+        k: f["value"]
+        for k, f in facts.items()
+        if k.startswith("plan.") and f["value"] is not None
+    }
+    performer = action_facts.get("desk.performer")
+    role = None
+    if performer in state["companions"] and performer not in ("gm", "player", "*"):
+        observations = packet(
+            None, db, state["head"], {"viewer": performer, "limit": 36}
+        )["facts"]
+        role = {
+            "name": performer,
+            "observations": [
+                f["value"] for f in observations if not f["key"].startswith("desk.")
+            ],
+        }
+    recent_secrets = {f["key"] for f in secrets[-80:]}
+    memory = state["memory"]
+    recent_keys = {m["key"] for m in memory[-48:]}
+    known = [
+        {k: facts[m["key"]][k] for k in ("key", "value", "audience")}
+        for m in memory
+        if m["pinned"] or m["key"] in recent_keys
+    ]
+    return dict(
+        action=pending,
+        intent=action["intent"],
+        roll=action.get("result"),
+        spec=action.get("roll"),
+        priorBackgroundRoll=facts.get("backstage.roll." + pending, {}).get("value"),
+        volume=volume,
+        volumeKey=volume_key,
+        plans=plans,
+        role=role,
+        known=known,
+        secrets=[
+            {k: f[k] for k in ("key", "audience", "value")}
+            for f in secrets
+            if f.get("pinned") or f["key"] in recent_secrets
+        ],
+        cached=cache.get("value")
+        if cache.get("source") == state["head"]
+        and cache.get("value", {}).get("action") == pending
+        else None,
+    )
+
+
+def save_direction(root, db, branch, state, req, common):
+    gm = backstage(db, state)
+    require(not gm["cached"], "本幕已完成幕后筹备")
+    proposal = req["proposal"]
+    facts = []
+    for field, key in (("series", "plan.series"), ("volumePlan", gm["volumeKey"])):
+        if key not in gm["plans"]:
+            value = proposal.get(field)
+            require(
+                isinstance(value, str) and 0 < len(value.strip()) <= 10000,
+                "缺少完整的全书纲或卷纲",
+            )
+            facts.append(dict(key=key, value=value, audience=[], pinned=True))
+    revision = proposal.get("seriesRevision")
+    if revision and "plan.series" in gm["plans"] and gm["volumeKey"] not in gm["plans"]:
+        require(
+            isinstance(revision, str) and 0 < len(revision.strip()) <= 10000,
+            "无效的卷末总纲调整",
+        )
+        facts.append(dict(key="plan.series", value=revision, audience=[], pinned=True))
+    for note in proposal.get("notes") or []:
+        audience, value = note["knownBy"], note["text"]
+        require(
+            isinstance(audience, list)
+            and all(
+                isinstance(a, str)
+                and 0 < len(a.strip()) <= 100
+                and a == a.strip()
+                and a not in ("player", "*", "gm")
+                for a in audience
+            ),
+            "无效的角色知识范围",
+        )
+        require(
+            isinstance(value, str) and 0 < len(value.strip()) <= 1000, "无效的幕后笔记"
+        )
+        facts.append(
+            dict(key="backstage." + uuid4().hex, value=value, audience=audience)
+        )
+    cue = proposal["cue"]
+    require(isinstance(cue, str) and 0 < len(cue.strip()) <= 3500, "无效的公开线索")
+    discoveries = proposal.get("discoveries") or []
+    require(
+        isinstance(discoveries, list)
+        and len(discoveries) <= 6
+        and all(isinstance(x, str) and 0 < len(x.strip()) <= 500 for x in discoveries),
+        "无效的揭晓记录",
+    )
+    direction = dict(action=gm["action"], cue=cue, discoveries=discoveries)
+    if discoveries:
+        direction["cue"] += "\n此幕亲历的新发现：" + "；".join(discoveries)
+    check = proposal.get("hiddenCheck")
+    if check and not gm["roll"] and not gm["priorBackgroundRoll"]:
+        spec = {k: check[k] for k in ("rank", "modifier", "dc", "stakes")}
+        spec.update(key="desk.background", hidden=True)
+        require(
+            isinstance(spec["stakes"], str)
+            and spec["stakes"].strip()
+            and spec["dc"] in (8, 12, 16, 20),
+            "无效的暗骰",
+        )
+        for key in ("successCue", "failureCue"):
+            require(
+                isinstance(check[key], str) and 0 < len(check[key].strip()) <= 1200,
+                "无效的暗骰后果",
+            )
+        result = resolve_roll(db, gm["action"], spec, False)
+        direction["cue"] += (
+            "\n"
+            + check["successCue" if result["outcome"] == "success" else "failureCue"]
+        )
+        facts.append(
+            dict(
+                key="backstage.roll." + gm["action"],
+                value=dict(spec=spec, result=result),
+                audience=[],
+            )
+        )
+    # Block accidental verbatim disclosure of a private fact. Intentional
+    # discoveries are committed to player knowledge only with the public scene.
+    public_text = json.dumps(
+        [
+            state["setting"],
+            state["memory"],
+            state["fields"],
+            state["scenes"],
+            discoveries,
+        ],
+        ensure_ascii=False,
+    )
+    private_values = (
+        [f["value"] for f in gm["secrets"]]
+        + list(gm["plans"].values())
+        + [f["value"] for f in facts]
+    )
+    for value in private_values:
+        if (
+            isinstance(value, str)
+            and len(value.strip()) >= 6
+            and value in direction["cue"]
+        ):
+            require(value in public_text, "公开线索含未揭晓的幕后原文")
+    facts.append(dict(key="desk.direction", value=direction, audience=[]))
+    change(root, db, branch, dict(op="note", facts=facts, **common))
+    db.commit()
+    return {"cue": direction["cue"], "head": branch_info(db, branch)["head"]}
 
 
 def apply_costs(fields, proposal, facts):
@@ -177,7 +354,7 @@ def command(root, req):
         )
         return run(root, dict(seed, op="init", session=True, title=req["title"]))
     with closing(connect(root)) as db:
-        db.execute("BEGIN" if op == "view" else "BEGIN IMMEDIATE")
+        db.execute("BEGIN" if op in ("view", "backstage") else "BEGIN IMMEDIATE")
         active = db.execute("SELECT value FROM meta WHERE name='active'").fetchone()
         branch = active[0] if active else "main"
         state = view(root, db, branch)
@@ -187,7 +364,11 @@ def command(root, req):
             req["branch"] == branch and req["head"] == state["head"],
             "现场已变化，请刷新后再试",
         )
+        if op == "backstage":
+            return backstage(db, state)
         common = dict(expected=state["head"], request=req["id"])
+        if op == "direction":
+            return save_direction(root, db, branch, state, req, common)
         if op == "act":
             require(not state["pending"], "请先完成已保存的行动")
             intent = req["intent"].strip()
@@ -206,10 +387,30 @@ def command(root, req):
                 args["facts"] = [
                     dict(key="desk.newVolume", value=new_volume, audience=["player"])
                 ]
+            if req.get("performer"):
+                require(req["performer"] in state["companions"], "请选择已知角色")
+                args.setdefault("facts", []).append(
+                    dict(key="desk.performer", value=req["performer"], audience=[])
+                )
+                witnessed = req.get("witnessed")
+                if witnessed:
+                    require(
+                        isinstance(witnessed, str)
+                        and 0 < len(witnessed.strip()) <= 600,
+                        "配角所见最多 600 字",
+                    )
+                    args["facts"].append(
+                        dict(
+                            key="witness." + uuid4().hex,
+                            value=witnessed.strip(),
+                            audience=["player", req["performer"]],
+                        )
+                    )
             if req.get("roll"):
                 roll = req["roll"]
                 args["roll"] = dict(
-                    key=intent,
+                    key=intent[:200],
+                    hidden=roll.get("hidden") is True,
                     stakes=roll["stakes"],
                     rank=roll["rank"],
                     dc=roll["dc"],
@@ -220,16 +421,36 @@ def command(root, req):
             return action
         elif op == "record":
             pending = state["pending"]
-            require(pending and not pending.get("private"), "没有待完成的公开行动")
+            require(pending, "没有待完成的行动")
+            private = pending.get("private")
+            if private:
+                gm = backstage(db, state)
+                require(gm["cached"], "幕后行动尚未完成筹备")
+                pending = {"action": gm["action"], "newVolume": gm["volume"]}
             result = req["result"]
             facts = snapshot(db, state["head"])[0]
             changes = apply_costs(state["fields"], result["changes"], facts)
+            if private:
+                changes.append(
+                    dict(key="desk.scene." + pending["action"], value=True, audience=[])
+                )
+            for name in result.get("contacts", []):
+                key = "character:" + name
+                if key not in facts:
+                    changes.append(dict(key=key, value=name, audience=["player", name]))
             checks = result.get("checks", [])
             if checks:
                 changes.append(
                     dict(key="desk.checks", value=checks, audience=["player"])
                 )
-            for note in result.get("memories", []):
+            cached = facts.get("desk.direction", {})
+            discoveries = (
+                cached["value"].get("discoveries", [])
+                if cached.get("source") == state["head"]
+                and cached["value"].get("action") == pending["action"]
+                else []
+            )
+            for note in dict.fromkeys([*result.get("memories", []), *discoveries]):
                 require(
                     isinstance(note, str) and 0 < len(note) <= 500, "无效的公开记忆"
                 )

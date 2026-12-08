@@ -29,13 +29,14 @@ export function cleanProfile(value) {
 export function capture(
   command,
   args,
-  { cwd, input = '', signal, timeout = 150000 } = {},
+  { cwd, input = '', signal, timeout = 150000, env } = {},
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Error('已停止'))
     const [bin, ...prefix] = launcher(command)
     const child = spawn(bin, [...prefix, ...args], {
       cwd,
+      env,
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: 'pipe',
@@ -138,6 +139,8 @@ export async function claudeCatalog() {
         '--tools',
         '',
         '--strict-mcp-config',
+        '--settings',
+        JSON.stringify({ disableAllHooks: true }),
         '--no-session-persistence',
       ],
       {
@@ -241,6 +244,8 @@ export async function generate(profile, prompt, signal) {
         '--tools',
         '',
         '--strict-mcp-config',
+        '--settings',
+        JSON.stringify({ disableAllHooks: true }),
         '--disable-slash-commands',
         '--no-session-persistence',
         '--system-prompt',
@@ -248,7 +253,12 @@ export async function generate(profile, prompt, signal) {
         ...overrides(profile),
       ]
       const reply = JSON.parse(
-        await capture('claude', args, { cwd: dir, input: prompt, signal }),
+        await capture('claude', args, {
+          cwd: dir,
+          input: prompt,
+          signal,
+          env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+        }),
       )
       if (reply.is_error || !reply.result)
         throw Error(reply.result || 'Claude 没有返回正文')
@@ -276,6 +286,18 @@ export async function generate(profile, prompt, signal) {
       '-c',
       'web_search="disabled"',
     ]
+    args.push('-c', 'project_doc_max_bytes=0')
+    for (const feature of [
+      'memories',
+      'hooks',
+      'multi_agent',
+      'apps',
+      'browser_use',
+      'computer_use',
+      'view_image',
+      'image_generation',
+    ])
+      args.push('-c', 'features.' + feature + '=false')
     for (const server of servers) {
       if (!/^[a-zA-Z0-9_-]+$/.test(server.name))
         throw Error('此版无法隔离该 MCP 配置名')

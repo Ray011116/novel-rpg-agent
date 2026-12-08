@@ -29,9 +29,12 @@ else {
   fs.writeFileSync(process.env.TEST_CALLS,JSON.stringify(runs))
   const timer=setInterval(()=>{if(fs.existsSync(process.env.TEST_RELEASE)){
    clearInterval(timer)
-   const response = runs.length === 3
+   const source = fs.readFileSync(0,'utf8')
+   const response = source.includes('为已选定的公开开场') || source.includes('你担任幕后主持')
+     ? {series:'核心矛盾',volumePlan:'本卷两条路线',cue:'灯亮了。',notes:[]}
+     : source.includes('与玩家准备中文单人日轻跑团')
      ? {title:'月面邮局',setting:'月面邮递员',volume:'第一卷',chapter:'夜班初至',scene:'信箱响了。',choices:['开箱','等同事'],fields:[{group:'背包',label:'钥匙',value:1}]}
-     : {scene:'第'+runs.length+'幕已完成。',choices:['留下','返回'],changes:[]}
+     : {scene:'第'+(runs.length/2)+'幕已完成。',choices:['留下','返回'],changes:[]}
    console.log(JSON.stringify({result:JSON.stringify(response)}))
   }},100)
 }
@@ -56,7 +59,7 @@ try {
   await p.locator('#effort').selectOption('low')
   await p.getByRole('button', { name: '开始游玩' }).click()
   await p.locator('.choice').first().click()
-  await p.getByText('行动已保存 · 主持正在续写', { exact: false }).waitFor()
+  await p.getByText('主持正在筹备本幕', { exact: false }).waitFor()
   await p.locator('#quick-model').click()
   await p.locator('#models').selectOption('opus')
   await p.locator('#effort').selectOption('high')
@@ -69,6 +72,8 @@ try {
   await p.getByText('第2幕已完成。', { exact: true }).waitFor()
   assert.deepEqual(JSON.parse(await readFile(calls, 'utf8')), [
     ['sonnet', 'low'],
+    ['sonnet', 'low'],
+    ['opus', 'high'],
     ['opus', 'high'],
   ])
   const s = await p.evaluate(() => window.desk.call('state'))
