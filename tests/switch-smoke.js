@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { _electron } from 'playwright-core'
 import electron from 'electron'
+import { capture } from '../core/cli.js'
 
 const root = await mkdtemp(path.join(tmpdir(), 'novelrpg-model-change-'))
 const bin = path.join(root, 'bin')
@@ -34,6 +35,8 @@ else {
      ? {series:'核心矛盾',volumePlan:'本卷两条路线',cue:'灯亮了。',notes:[]}
      : source.includes('与玩家准备中文单人日轻跑团')
      ? {title:'月面邮局',setting:'月面邮递员',volume:'第一卷',chapter:'夜班初至',scene:'信箱响了。',choices:['开箱','等同事'],fields:[{group:'背包',label:'钥匙',value:1}]}
+     : source.includes('等末班车回来，我就还你钥匙。')
+     ? {scene:'阿遥说起了当年的承诺。',cited:['promise.key','legacy.ticket'],choices:['留下','返回'],changes:[]}
      : {scene:'第'+(runs.length/2)+'幕已完成。',choices:['留下','返回'],changes:[]}
    console.log(JSON.stringify({result:JSON.stringify(response)}))
   }},100)
@@ -95,6 +98,39 @@ try {
   await p.getByRole('heading', { name: '夜班初至' }).waitFor()
   await p.getByText('钥匙', { exact: true }).waitFor()
   console.log('在途修改已验证：原回合与下一回合分别使用各自的配置。')
+  const fixture = path.join(root, '八卷作品')
+  await capture(process.platform === 'win32' ? 'python' : 'python3', [
+    'tests/recall_fixture.py',
+    fixture,
+  ])
+  await desktop.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, fixture)
+  await p.locator('#home').click()
+  await p.getByRole('button', { name: '打开已有作品' }).click()
+  await p.locator('#performer').selectOption('阿遥')
+  await p.locator('#intent').fill('我在车站问阿遥还记得当时的约定吗？')
+  await p.getByRole('button', { name: '提交行动' }).click()
+  const sourcePanel = p.locator('.scene-sources')
+  await sourcePanel.locator('summary').waitFor()
+  const book = () =>
+    p.evaluate(async () => (await window.desk.call('state')).book)
+  const before = await book()
+  await sourcePanel.locator('summary').click()
+  await sourcePanel
+    .getByText('原话　等末班车回来，我就还你钥匙。', { exact: false })
+    .waitFor()
+  assert.match(await sourcePanel.innerText(), /第一卷.*末班车/)
+  assert.match(await sourcePanel.innerText(), /摘要.*阿遥收下了旧车票/)
+  assert.doesNotMatch(await sourcePanel.innerText(), /仓底压着红封/)
+  await p.getByRole('button', { name: '历史实录' }).click()
+  await p.locator('.scene-sources summary').click()
+  const after = await book()
+  assert.equal(after.head, before.head)
+  assert.deepEqual(after.choices, before.choices)
+  console.log(
+    '跨卷出处已验证：打开 Skill 作品、提交重逢行动、在现场和历史核对原话并保留菜单。',
+  )
 } finally {
   if (desktop) await desktop.close()
   await rm(root, {

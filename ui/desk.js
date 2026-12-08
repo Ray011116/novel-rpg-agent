@@ -293,6 +293,29 @@ function cardValue(v) {
       : JSON.stringify(v)
   return String(v)
 }
+function sceneSources(scene) {
+  if (!scene?.citations?.length) return ''
+  return (
+    '<details class="scene-sources"><summary>本幕出处（' +
+    scene.citations.length +
+    '）</summary>' +
+    scene.citations
+      .map(
+        (m) =>
+          '<p><strong>' +
+          esc(
+            [m.volume, m.chapter].filter(Boolean).join(' · ') || '已确认的事实',
+          ) +
+          '</strong> <small>版本 ' +
+          esc(m.revision.slice(0, 8)) +
+          '</small><br>' +
+          (m.quote ? '原话　' + esc(m.quote) : '摘要　' + esc(m.summary)) +
+          '</p>',
+      )
+      .join('') +
+    '</details>'
+  )
+}
 function play() {
   const v = state.book,
     last = v.scenes.at(-1)
@@ -330,6 +353,7 @@ function play() {
     '<div class="prose">' +
     paras(last?.text || '写下你的第一个行动。') +
     '</div>' +
+    sceneSources(last) +
     (v.delta?.length
       ? '<p class="roll">' +
         v.delta
@@ -418,7 +442,9 @@ function history() {
       : '') +
     '<div class="prose">' +
     paras(selected?.text || '') +
-    '</div></article></div>'
+    '</div>' +
+    sceneSources(selected) +
+    '</article></div>'
   )
 }
 function edit() {

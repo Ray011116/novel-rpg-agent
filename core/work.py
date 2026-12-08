@@ -19,14 +19,35 @@ from engine import (
     require,
     resolve_roll,
     snapshot,
+    trail,
 )
-from story import character_sheet, packet, run
+from story import character_sheet, packet, personal_note, recall, run
 
 
-def view(root, db, branch):
+def view(root, db, branch, for_host=False):
     head = branch_info(db, branch)["head"]
     facts, pages, actions, pending = snapshot(db, head)
     scenes, chapters = [], []
+    by_source = {}
+    scene_events = {}
+    for _, event in trail(db, head):
+        if "page" in event and event["kind"] not in ("polish", "adopt"):
+            scene_events[event["page"]["slot"]] = event
+    for fact in facts.values():
+        if not personal_note(fact):
+            by_source.setdefault(fact["source"], []).append(fact)
+    recent_slots = set()
+    for slot, page in reversed(pages.items()):
+        action_id = page.get("action")
+        if page.get("source_type") == "edition":
+            continue
+        if actions.get(action_id, {}).get("private") and facts.get(
+            "desk.scene." + str(action_id), {}
+        ).get("source") != page["source"]:
+            continue
+        recent_slots.add(slot)
+        if len(recent_slots) == 4:
+            break
     last_action = None
     for page in pages.values():
         # Old saves refer to manuscript files. Only read paths within this work.
@@ -37,7 +58,32 @@ def view(root, db, branch):
         if action.get("private") and published.get("source") != page["source"]:
             continue
         entry = {k: page[k] for k in ("slot", "source", "volume", "chapter")}
-        entry["text"] = checked_page(root, db, page)
+        # A mixed Skill scene may describe conversations outside the player's hearing.
+        # Use the original scene's witness declarations even after prose revisions.
+        # Corrections can replace a slot with a different action; retain that
+        # record's declarations across later prose-only revisions.
+        origin_event = scene_events[page["slot"]]
+        original = origin_event.get("facts", [])
+        scoped = [f for f in original if "recall" in f and not personal_note(f)]
+        trusted = (origin_event["page"]["hash"] == page["hash"]
+                   and all(allowed(f, "player") for f in scoped)
+                   and any(f["key"] == "desk.narration" and allowed(f, "player") for f in original))
+        accessible = [f for f in scoped if allowed(f, "player")]
+        summaries = [f["value"] for f in by_source.get(page["source"], [])
+                     if allowed(f, "player") and isinstance(f["value"], str)
+                     and not f["key"].startswith(("desk.", "ui.", "plan."))]
+        if for_host and page["slot"] not in recent_slots:
+            entry["text"] = ""
+        elif scoped and not trusted:
+            entry["text"] = "\n".join(f["recall"].get("quote") or f["value"] for f in accessible)
+        elif trusted or not for_host:
+            entry["text"] = checked_page(root, db, page)
+        else:
+            entry["text"] = "\n".join(summaries)
+        if page["slot"] in recent_slots:
+            entry["context"] = entry["text"] if trusted or scoped else "\n".join(summaries)
+        entry["citations"] = next((f["value"] for f in original
+                                   if f["key"] == "desk.citations" and allowed(f, "player")), [])
         if page.get("source_type") == "edition":
             chapters.append(entry)
             continue
@@ -117,7 +163,7 @@ def view(root, db, branch):
     memory = [
         {"key": f["key"], "value": f["value"], "pinned": bool(f.get("pinned"))}
         for f in visible
-        if f["key"] not in card_keys
+        if not personal_note(f) and f["key"] not in card_keys
         and not f["key"].startswith(("ui.", "desk.", "sheet."))
     ]
     setting_file = root / "设定.md"
@@ -157,16 +203,27 @@ def backstage(db, state):
     secrets = [
         f
         for f in facts.values()
-        if not allowed(f, "player")
+        if not personal_note(f) and not allowed(f, "player")
         and f["value"] is not None
         and not f["key"].startswith(("desk.", "plan."))
     ]
     plans = {
         k: f["value"]
         for k, f in facts.items()
-        if k.startswith("plan.") and f["value"] is not None
+        if k.startswith("plan.") and not personal_note(f) and f["value"] is not None
     }
     performer = action_facts.get("desk.performer")
+    def memories(viewer):
+        people = [name for name in state["companions"] if name in action["intent"]]
+        if performer and performer not in people:
+            people.append(performer)
+        places = [f["value"] for f in facts.values()
+                  if f["key"] in ("scene.location", "scene.place", "location")
+                  and allowed(f, viewer) and isinstance(f["value"], str)]
+        return recall(db, state["head"], viewer, action["intent"], people,
+                      places, facts=facts)
+
+    player_memories = memories("player")
     role = None
     if performer in state["companions"] and performer not in ("gm", "player", "*"):
         observations = packet(
@@ -174,9 +231,13 @@ def backstage(db, state):
         )["facts"]
         role = {
             "name": performer,
+            "now": [f["value"] for f in action["facts"]
+                    if f["key"].startswith("witness.") and allowed(f, performer)],
             "observations": [
-                f["value"] for f in observations if not f["key"].startswith("desk.")
+                f["value"] for f in observations if not personal_note(f) and not f["key"].startswith("desk.")
             ],
+            "recollections": [{k: m[k] for k in ("summary", "quote") if k in m}
+                              for m in memories(performer)],
         }
     recent_secrets = {f["key"] for f in secrets[-80:]}
     memory = state["memory"]
@@ -196,6 +257,8 @@ def backstage(db, state):
         volumeKey=volume_key,
         plans=plans,
         role=role,
+        recollections=[dict(m, audience=facts[m["key"]]["audience"]) for m in memories("gm")],
+        playerMemories=player_memories,
         known=known,
         secrets=[
             {k: f[k] for k in ("key", "audience", "value")}
@@ -257,7 +320,8 @@ def save_direction(root, db, branch, state, req, common):
         and all(isinstance(x, str) and 0 < len(x.strip()) <= 500 for x in discoveries),
         "无效的揭晓记录",
     )
-    direction = dict(action=gm["action"], cue=cue, discoveries=discoveries)
+    direction = dict(action=gm["action"], cue=cue, discoveries=discoveries,
+                     references=gm["playerMemories"])
     if discoveries:
         direction["cue"] += "\n此幕亲历的新发现：" + "；".join(discoveries)
     check = proposal.get("hiddenCheck")
@@ -294,7 +358,7 @@ def save_direction(root, db, branch, state, req, common):
             state["setting"],
             state["memory"],
             state["fields"],
-            state["scenes"],
+            [s.get("context", "") for s in state["scenes"]],
             discoveries,
         ],
         ensure_ascii=False,
@@ -304,6 +368,10 @@ def save_direction(root, db, branch, state, req, common):
         + list(gm["plans"].values())
         + [f["value"] for f in facts]
     )
+    for f in snapshot(db, state["head"])[0].values():
+        quote = f.get("recall", {}).get("quote")
+        if quote and not allowed(f, "player") and quote in direction["cue"]:
+            raise ValueError("公开线索含未向玩家披露的私下原话")
     for value in private_values:
         if (
             isinstance(value, str)
@@ -314,7 +382,8 @@ def save_direction(root, db, branch, state, req, common):
     facts.append(dict(key="desk.direction", value=direction, audience=[]))
     change(root, db, branch, dict(op="note", facts=facts, **common))
     db.commit()
-    return {"cue": direction["cue"], "head": branch_info(db, branch)["head"]}
+    return {"cue": direction["cue"], "head": branch_info(db, branch)["head"],
+            "references": direction["references"]}
 
 
 def apply_costs(fields, proposal, facts):
@@ -352,12 +421,14 @@ def command(root, req):
         seed = req.get("seed") or json.loads(
             Path(__file__).with_name("opening.json").read_text(encoding="utf-8")
         )
-        return run(root, dict(seed, op="init", session=True, title=req["title"]))
+        return run(root, dict(seed, facts=[*seed.get("facts", []),
+                            dict(key="desk.narration", value=True, audience=["player"])],
+                            op="init", session=True, title=req["title"]))
     with closing(connect(root)) as db:
         db.execute("BEGIN" if op in ("view", "backstage") else "BEGIN IMMEDIATE")
         active = db.execute("SELECT value FROM meta WHERE name='active'").fetchone()
         branch = active[0] if active else "main"
-        state = view(root, db, branch)
+        state = view(root, db, branch, for_host=op != "view")
         if op == "view":
             return state
         require(
@@ -430,6 +501,9 @@ def command(root, req):
             result = req["result"]
             facts = snapshot(db, state["head"])[0]
             changes = apply_costs(state["fields"], result["changes"], facts)
+            changes.append(dict(key="desk.narration", value=True, audience=["player"]))
+            if result.get("location"):
+                changes.append(dict(key="scene.location", value=result["location"], audience=["player"]))
             if private:
                 changes.append(
                     dict(key="desk.scene." + pending["action"], value=True, audience=[])
@@ -444,6 +518,28 @@ def command(root, req):
                     dict(key="desk.checks", value=checks, audience=["player"])
                 )
             cached = facts.get("desk.direction", {})
+            if cached.get("source") == state["head"] and cached["value"].get("action") == pending["action"]:
+                references = cached["value"].get("references", [])
+                cited = [m for m in references
+                         if m["key"] in result.get("cited", [])
+                         or (m.get("quote") and m["quote"] in result["scene"])]
+                if cited:
+                    changes.append(dict(key="desk.citations", value=cited, audience=["player"]))
+                for ref in references:
+                    key = ref["key"]
+                    original = facts[key]
+                    meta = original.get("recall", {})
+                    if key in result.get("settled", []) and meta.get("promise") == "open":
+                        details = {k: v for k, v in meta.items() if k != "quote"}
+                        changes.append(dict(key=key, audience=original["audience"], tags=original.get("tags", []),
+                                            value="已兑现：" + original["value"], recall=dict(details, promise="fulfilled")))
+            for item in result.get("recollections", []):
+                heard = item["heardBy"]
+                require(isinstance(heard, list) and all(isinstance(a, str) and a.strip()
+                        and a not in ("gm", "*") for a in heard), "原话需要明确听众")
+                changes.append(dict(key="memory." + uuid4().hex, value=item["summary"],
+                                    audience=list(dict.fromkeys(["player", *heard])),
+                                    recall={k: item[k] for k in ("quote", "places", "people", "promise") if k in item}))
             discoveries = (
                 cached["value"].get("discoveries", [])
                 if cached.get("source") == state["head"]

@@ -113,10 +113,14 @@ export function decodeOpening(raw, input) {
   }
 }
 
-export function playPrompt(state) {
+export function playPrompt(state, references = []) {
   const context = {
     volume: state.pending?.newVolume || state.scenes.at(-1)?.volume,
-    recent: state.scenes.slice(-4).map((p) => p.text),
+    recent: state.scenes
+      .slice(-4)
+      .map((p) => p.context)
+      .filter(Boolean),
+    references,
     card: state.fields.map(({ key, label, value }) => ({ key, label, value })),
     setting: state.setting?.slice(0, 10000),
     memory: [
@@ -130,7 +134,9 @@ export function playPrompt(state) {
     '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。用三到六个自然段还原在场者的反应，停在值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
     '只返回 JSON 对象，含 scene（现场正文，不含菜单），choices（三个做法不同的具体行动字符串，自定义项由客户端补），changes（已发生的数值增减，数组成员仅含 key 与整数 delta，无变化填 []）。仅能调整卡上已经存在的数字或 current/max 资源。不要擅自补齐未知属性。\n' +
     '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
+    '旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
     '下轮建议行动若结果不确定且有实质代价，可附 checks 数组，每项 {choice,rank,modifier,dc,stakes,basis}。choice 是对应选项的完整原文，rank 从实际卡项取 0/2/4/6，modifier 为 -5 到 5，dc 为 8/12/16/20，stakes 写明成功失败各自后果，basis 交代熟练度和修正的来历。普通行动免掷。新卷从已发生的后果切入。\n' +
+    '若玩家请知情者复述原话且现场材料已经核实，请让这句话逐字出现在对白中，读清 summary 里是谁向谁承诺。已明确兑现旧承诺时，可用 settled 数组给出 references 中该承诺的 key。到达新地点时用 location 写玩家已确认的地名，供下次重逢取材。\n' +
     craft('roles.md', '一次出场的人物', '\u0000') +
     '\n' +
     craft('play.md', '先兑现上一次行动', '例如一幕无战斗') +
@@ -195,6 +201,28 @@ export function decodeScene(raw) {
   )
     throw Error('公开状态记录格式无效')
   const contacts = data.contacts ?? []
+  const cited = data.cited ?? [],
+    recollections = data.recollections ?? [],
+    settled = data.settled ?? []
+  if (
+    !Array.isArray(cited) ||
+    cited.length > 16 ||
+    cited.some((x) => typeof x !== 'string') ||
+    !Array.isArray(settled) ||
+    settled.length > 8 ||
+    settled.some((x) => typeof x !== 'string') ||
+    !Array.isArray(recollections) ||
+    recollections.length > 8 ||
+    recollections.some(
+      (m) =>
+        !m ||
+        typeof m.summary !== 'string' ||
+        !m.summary.trim() ||
+        m.summary.length > 500 ||
+        !Array.isArray(m.heardBy),
+    )
+  )
+    throw Error('旧事或听众格式无效，请重试')
   if (
     !Array.isArray(contacts) ||
     contacts.length > 8 ||
@@ -230,6 +258,13 @@ export function decodeScene(raw) {
     choices,
     changes: data.changes,
     memories,
+    cited,
+    recollections,
+    settled,
+    location:
+      data.location == null
+        ? undefined
+        : boundedText(data.location, '地点', 100),
     cardUpdates,
     contacts: [...new Set(contacts.map((x) => x.trim()))],
     checks,
