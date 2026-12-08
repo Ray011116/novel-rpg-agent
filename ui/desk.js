@@ -736,7 +736,7 @@ function usagePanel() {
       .filter((r) => r.volume !== current)
       .map((r) => row(r.volume, [r]))
       .join('') +
-    '</tbody></table><p>输入包含命中缓存的 token。从 0.1.6 开始，按宿主实际报告累计本客户端的创作调用，含重新生成。旧版用量无法回填。</p></article>'
+    '</tbody></table><p>输入包含命中缓存的 token。从 0.1.6-beta 开始，按宿主实际报告累计本客户端的创作调用，含重新生成。旧版用量无法回填。</p></article>'
   )
 }
 function render() {
