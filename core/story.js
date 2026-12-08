@@ -54,6 +54,10 @@ export function openingPrompt(input) {
   if (premise.length > 10000) throw Error('自带设定最多 10000 字')
   return (
     '与玩家准备中文单人日轻跑团。只提供玩家开局知道的公开内容。沿用以下约定，按当下角色能做的事情建卡。给出可以立即游玩的第一幕与三个真正不同的行动，保留玩家的发言权。' +
+    ' 把玩家的职业当作介入世界的手段。先构造该题材特有的一件事，再写这个人物为何愿意插手。核对道具在谁手中、各人在什么位置。' +
+    (/奇幻|异世界|魔法/.test(genre)
+      ? '\n玩家选择了幻想世界。在 setting 写一条具体的当地规律和限制，让它在 scene 中产生玩家看得见的效果，并使至少两种做法有不同代价。依玩家要求决定魔法常见还是罕见；主角不会施法也能同施法者、生物或当地习俗发生有趣的互动。公路故事还要让一趟行程和一位有自己目的的旅伴或过客成为行动的一部分。对照第一幕：若普通工具能原样替代全部奇幻元素而选择和后果都不变，重构这件事再输出。'
+      : '') +
     '\n只返回 JSON {title,setting,volume,chapter,scene,choices,fields}。所有除 choices、fields 外的字段都是字符串；choices 必须是三个行动文字字符串的数组，例如 ["接起电话","关掉电源","请同伴听一听"]，每条不超过 500 字，不加编号、对象或自定义项。fields 是若干 {group,label,value}，value 为简短文字、非负整数或 {current,max}。包括身份、手艺、持有物和适合本作的专属项。' +
     '\n' +
     craft('presets.md', '题材可以自由命名', '## 建卡与查看') +
@@ -113,7 +117,7 @@ export function decodeOpening(raw, input) {
   }
 }
 
-export function playPrompt(state, references = []) {
+export function playPrompt(state, references = [], discoveries = []) {
   const context = {
     volume: state.pending?.newVolume || state.scenes.at(-1)?.volume,
     recent: state.scenes
@@ -121,6 +125,7 @@ export function playPrompt(state, references = []) {
       .map((p) => p.context)
       .filter(Boolean),
     references,
+    discoveries,
     card: state.fields.map(({ key, label, value }) => ({ key, label, value })),
     setting: state.setting?.slice(0, 10000),
     memory: [
@@ -136,7 +141,8 @@ export function playPrompt(state, references = []) {
     '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
     '旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
     '下轮建议行动若结果不确定且有实质代价，可附 checks 数组，每项 {choice,rank,modifier,dc,stakes,basis}。choice 是对应选项的完整原文，rank 从实际卡项取 0/2/4/6，modifier 为 -5 到 5，dc 为 8/12/16/20，stakes 写明成功失败各自后果，basis 交代熟练度和修正的来历。普通行动免掷。新卷从已发生的后果切入。\n' +
-    '若玩家请知情者复述原话且现场材料已经核实，请让这句话逐字出现在对白中，读清 summary 里是谁向谁承诺。已明确兑现旧承诺时，可用 settled 数组给出 references 中该承诺的 key。到达新地点时用 location 写玩家已确认的地名，供下次重逢取材。\n' +
+    '有人作证时把“谁亲历哪件事、谁听谁转述”写进 summary；heardBy 包含实际说出这段话的具名角色。只依据本幕演出的内容登记新记忆。若玩家请知情者复述原话且现场材料已经核实，请让这句话逐字出现在对白中，读清 summary 里是谁向谁承诺。已明确兑现旧承诺时，可用 settled 数组给出 references 中该承诺的 key。到达新地点时用 location 写玩家已确认的地名，供下次重逢取材。\n' +
+    '写完 scene 再拟菜单。先让被问的人实际回答，让已承诺去做的事落到结果；把道具持有人、人物是否已经抵达、亲耳听见与转述分别核对。选项里用到的新证据必须先在 scene 中让玩家看见或听见。删掉上一幕已经证伪或已经执行完的办法。若正文中呈现了 discoveries 中的事实，附 reveals 数组，每项 {index,excerpt}，index 从 1 开始，excerpt 是本幕正文中呈现这件事的完整原句。\n' +
     craft('roles.md', '一次出场的人物', '\u0000') +
     '\n' +
     craft('play.md', '先兑现上一次行动', '例如一幕无战斗') +
@@ -255,6 +261,9 @@ export function decodeScene(raw) {
     throw Error('选项的检定建议无效，请重试')
   return {
     scene: data.scene.trim(),
+    reveals: Array.isArray(data.reveals) ? data.reveals.filter(r =>
+      Number.isSafeInteger(r?.index) && r.index > 0 && typeof r.excerpt === 'string' &&
+      r.excerpt.trim() && data.scene.includes(r.excerpt)) : [],
     choices,
     changes: data.changes,
     memories,

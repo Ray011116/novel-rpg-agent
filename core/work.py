@@ -383,7 +383,7 @@ def save_direction(root, db, branch, state, req, common):
     change(root, db, branch, dict(op="note", facts=facts, **common))
     db.commit()
     return {"cue": direction["cue"], "head": branch_info(db, branch)["head"],
-            "references": direction["references"]}
+            "references": direction["references"], "discoveries": discoveries}
 
 
 def apply_costs(fields, proposal, facts):
@@ -569,7 +569,15 @@ def command(root, req):
                 and cached["value"].get("action") == pending["action"]
                 else []
             )
-            for note in dict.fromkeys([*result.get("memories", []), *discoveries]):
+            shown = {r["index"] for r in result.get("reveals", [])
+                     if isinstance(r, dict) and type(r.get("index")) is int
+                     and isinstance(r.get("excerpt"), str) and r["excerpt"].strip()
+                     and r["excerpt"] in result["scene"]}
+            visible_discoveries = [d for i, d in enumerate(discoveries, 1)
+                                   if i in shown or d in result["scene"]]
+            unseen = set(discoveries) - set(visible_discoveries)
+            memories = [m for m in result.get("memories", []) if m not in unseen]
+            for note in dict.fromkeys([*memories, *visible_discoveries]):
                 require(
                     isinstance(note, str) and 0 < len(note) <= 500, "无效的公开记忆"
                 )

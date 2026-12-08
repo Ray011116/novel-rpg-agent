@@ -114,7 +114,7 @@ function setupView() {
   const draft = state.setup,
     brief = setupBrief || draft?.brief || {},
     seed = draft?.seed
-  const genres = ['都市奇谈', '科幻', '武侠', '校园日常', '自定或混合题材']
+  const genres = ['都市奇谈', '日式奇幻 · 异世界魔法', '科幻', '武侠', '校园日常', '自定或混合题材']
   const sel = (id, items, selected) =>
     '<select id="' +
     id +
@@ -145,7 +145,7 @@ function setupView() {
     esc(brief.genre && !genres.includes(brief.genre) ? brief.genre : '') +
     '">' +
     '<label>篇幅 ' +
-    sel('scale', ['1 卷短篇', '4–8 卷中篇', '不限卷长篇'], brief.scale) +
+    sel('scale', ['1 卷短篇', '4–8 卷中篇', '6–8 卷中篇', '不限卷长篇'], brief.scale) +
     '</label>' +
     '<label>自带设定、主角或文风（可选）<textarea id="premise" rows="3" maxlength="10000" placeholder="例如：我是深空邮局的见习投递员。">' +
     esc(brief.premise) +
