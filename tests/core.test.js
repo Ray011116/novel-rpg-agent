@@ -98,3 +98,50 @@ test('choice, persisted die, retry, public card and sourced chapter survive proc
   })
   assert.equal((await work(root, 'view')).chapters[0].text, '灯又亮了。')
 })
+
+test('explicit Claude routes isolate subscription credentials from gateway tokens', async () => {
+  const { claudeContext, claudeConnection, isSubscription } =
+    await import('../core/connections.js')
+  const base = {
+    PATH: 'system',
+    ANTHROPIC_BASE_URL: 'https://old.invalid',
+    ANTHROPIC_API_KEY: 'old',
+    CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_MODEL: 'old-model',
+  }
+  assert.equal(
+    claudeContext({ mode: 'inherit' }, '/app', null, base).env,
+    undefined,
+  )
+  const official = claudeContext({ mode: 'subscription' }, '/app', null, base)
+  assert.deepEqual(official.args, ['--setting-sources', ''])
+  assert.deepEqual(Object.keys(official.env).sort(), [
+    'CLAUDE_CONFIG_DIR',
+    'PATH',
+  ])
+  assert.ok(
+    isSubscription({
+      loggedIn: true,
+      authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
+    }),
+  )
+  assert.equal(isSubscription({ loggedIn: true, authMethod: 'api_key' }), false)
+  const custom = claudeConnection({
+    mode: 'custom',
+    endpoint: 'https://service.invalid/anthropic/',
+    auth: 'apiKey',
+  })
+  const { env } = claudeContext(custom, '/app', 'new', base)
+  assert.equal(env.ANTHROPIC_API_KEY, 'new')
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://service.invalid/anthropic')
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined)
+  assert.notEqual(env.CLAUDE_CONFIG_DIR, official.env.CLAUDE_CONFIG_DIR)
+  assert.throws(() =>
+    claudeConnection({
+      mode: 'custom',
+      endpoint: 'https://user:secret@service.invalid',
+    }),
+  )
+})

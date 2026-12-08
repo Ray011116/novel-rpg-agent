@@ -4,7 +4,8 @@ import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { addUserBinPaths } from '../core/platform.js'
-import { checkProfile, discover, generate } from '../core/cli.js'
+import { bindCredential, runContext, subscription } from './claude.js'
+import { cleanProfile, checkProfile, discover, generate } from '../core/cli.js'
 import {
   decodeManuscript,
   decodeScene,
@@ -46,6 +47,7 @@ async function state() {
   return {
     version: app.getVersion(),
     hosts,
+    defaults: store.defaults,
     books: store.books.map(({ id, title }) => ({ id, title })),
     active: b?.id,
     profiles: b?.profiles,
@@ -53,7 +55,7 @@ async function state() {
     book: b ? await work(b.root, 'view') : null,
   }
 }
-async function register(root) {
+async function register(root, profiles = store.defaults) {
   root = await realpath(root)
   const view = await work(root, 'view')
   let b = store.books.find((b) => b.root === root)
@@ -62,7 +64,7 @@ async function register(root) {
       id: randomUUID(),
       title: view.title,
       root,
-      profiles: { gm: blank(), editor: blank() },
+      profiles: structuredClone(profiles),
     }
     store.books.unshift(b)
   }
@@ -78,6 +80,18 @@ function current(b, input, view) {
     throw Error('作品或现场已变化，请刷新')
   return { head: view.head, branch: view.branch, id: randomUUID() }
 }
+async function setProfile(pref, input) {
+  const selected =
+    hosts[input.provider]?.error && !input.effort
+      ? cleanProfile(input)
+      : checkProfile(input, hosts)
+  const { provider, ...cfg } = selected
+  if (cfg.connection?.mode === 'custom' && !cfg.model)
+    throw Error('请填写自定义供应商的模型 ID')
+  await bindCredential(cfg.connection, input.secret, store.vault)
+  pref.provider = provider
+  pref.hosts[provider] = cfg
+}
 async function operate(name, input) {
   const b = active()
   switch (name) {
@@ -85,8 +99,10 @@ async function operate(name, input) {
       const title = String(input.title || '回潮站夜话').trim()
       if (!title || title.length > 80) throw Error('作品名需为 1 至 80 字')
       const root = path.join(app.getPath('userData'), 'works', randomUUID())
+      const profiles = structuredClone(store.defaults)
+      if (input.gm) await setProfile(profiles.gm, input.gm)
       await work(root, 'create', { title })
-      await register(root)
+      await register(root, profiles)
       break
     }
     case 'open': {
@@ -112,22 +128,37 @@ async function operate(name, input) {
       hosts = await discover()
       break
     case 'profile': {
-      if (!b || input.book !== b.id || !roles.includes(input.role))
+      const target =
+        input.scope === 'defaults'
+          ? store.defaults
+          : b && input.book === b.id
+            ? b.profiles
+            : null
+      if (!target || !roles.includes(input.role))
         throw Error('无效的作品或职责')
-      const selected = checkProfile(input, hosts)
-      const pref = b.profiles[input.role]
-      pref.provider = selected.provider
-      pref.hosts[selected.provider] = {
-        model: selected.model,
-        effort: selected.effort,
-      }
+      await setProfile(target[input.role], input)
       await persist()
       break
     }
+    case 'subscription-login':
+    case 'subscription-status':
+      return {
+        signedIn: await subscription(
+          app.getPath('userData'),
+          name === 'subscription-login',
+          controller.signal,
+        ),
+      }
     case 'play': {
       const view = await work(b.root, 'view')
       const stamp = current(b, input, view)
       const p = checkProfile(profile(b, 'gm'), hosts)
+      const ctx = await runContext(
+        p,
+        app.getPath('userData'),
+        store.vault,
+        controller.signal,
+      )
       if (view.pending?.private)
         throw Error('这一幕有幕后待结算，请先在独立 Skill 中完成')
       const action =
@@ -146,7 +177,7 @@ async function operate(name, input) {
       )
         throw Error('待结算行动已变化，请刷新')
       notify('行动已保存 · 主持正在续写')
-      const text = await generate(p, playPrompt(saved), controller.signal)
+      const text = await generate(p, playPrompt(saved), controller.signal, ctx)
       await work(b.root, 'record', {
         head: saved.head,
         branch: saved.branch,
@@ -159,10 +190,16 @@ async function operate(name, input) {
       const view = await work(b.root, 'view')
       current(b, input, view)
       const p = checkProfile(profile(b, 'editor'), hosts)
+      const ctx = await runContext(
+        p,
+        app.getPath('userData'),
+        store.vault,
+        controller.signal,
+      )
       const { sources, prompt } = editorialInput(view, input.volume)
       notify('编辑正在整理本卷实录')
       const text = decodeManuscript(
-        await generate(p, prompt, controller.signal),
+        await generate(p, prompt, controller.signal, ctx),
       )
       if (!text) throw Error('编辑返回了空稿')
       b.draft = {
@@ -252,6 +289,8 @@ else
       }
       addUserBinPaths()
       hosts = await discover()
+      store.defaults ??= { gm: blank(), editor: blank() }
+      store.vault ??= {}
       ipcMain.handle('desk', async (event, name, input = {}) => {
         if (
           event.sender !== win?.webContents ||

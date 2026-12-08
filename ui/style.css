@@ -473,3 +473,22 @@ input {
     transition: none !important;
   }
 }
+.shelf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#modal {
+  max-height: 90vh;
+  overflow: auto;
+}
+#modal .form-fields {
+  margin-top: 12px;
+}
+#profile-error,
+#auth-status {
+  font-size: 13px;
+}
+#profile-error {
+  color: var(--accent);
+}

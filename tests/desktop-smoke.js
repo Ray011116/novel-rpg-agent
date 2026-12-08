@@ -17,7 +17,34 @@ try {
     const page = await desktop.firstWindow()
     page.on('pageerror', (error) => errors.push(error.message))
     if (!i) {
+      await page.getByRole('button', { name: '开玩前配置' }).click()
+      await page
+        .getByRole('button', { name: '配置', exact: true })
+        .first()
+        .click()
+      await page.locator('#provider').selectOption('claude')
+      await page.locator('#route').selectOption('subscription')
+      assert.ok(
+        await page.getByRole('button', { name: '登录官方订阅' }).isVisible(),
+      )
+      await page.locator('#route').selectOption('custom')
+      assert.ok(await page.locator('#endpoint').isVisible())
+      assert.equal(
+        await page.locator('#secret').getAttribute('type'),
+        'password',
+      )
+      await page.locator('#route').selectOption('inherit')
+      await page.getByRole('button', { name: '保存配置' }).click()
+      await page.getByRole('button', { name: '返回书架', exact: true }).click()
       await page.getByRole('button', { name: '以此开篇' }).click()
+      assert.equal(await page.locator('#provider').inputValue(), 'claude')
+      assert.equal(await page.locator('#route').inputValue(), 'inherit')
+      await page.locator('#provider').selectOption('codex')
+      const luna = page.locator('#models option[value="gpt-6-luna"]')
+      if (await luna.count()) {
+        await page.locator('#models').selectOption('gpt-6-luna')
+        await page.locator('#effort').selectOption('low')
+      }
       await page.getByRole('button', { name: '开始游玩' }).click()
     }
     await page.getByRole('heading', { name: '候潮室' }).waitFor()
@@ -42,7 +69,9 @@ try {
     assert.equal(await page.locator('#effort').inputValue(), '')
     if (
       await page
-        .getByText('留空沿用 Claude Code 已配置的模型服务。', { exact: false })
+        .getByText('使用本机 Claude Code 已配置的账号或供应商。', {
+          exact: false,
+        })
         .count()
     ) {
       await page.getByRole('button', { name: '保存配置' }).click()

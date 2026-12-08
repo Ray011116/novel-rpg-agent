@@ -107,7 +107,10 @@ function shelf() {
   $('#context').textContent = '本地书架　 /　 v' + state.version
   main.innerHTML =
     '<div class="shelf"><div class="page-head"><div><small>LIBRARY</small><h1>我的书架<span>。</span></h1></div>' +
+    '<div class="shelf-actions">' +
+    button('开玩前配置', 'defaults') +
     button('打开已有作品', 'open') +
+    '</div>' +
     '</div><section class="feature">' +
     cover('回潮站夜话') +
     '<div class="blurb"><small>试玩开篇 · 海滨奇谈</small><h2>回潮站夜话</h2><p>末班船离港之后，断了电的取号机吐出一张船票。日期是明天。</p>' +
@@ -310,12 +313,25 @@ function edit() {
     '</article>'
   )
 }
+const routeNames = {
+  inherit: '沿用现有 CLI',
+  subscription: 'Claude 官方订阅',
+  custom: '自定义供应商',
+}
 function agents() {
+  const defaults = !state.book
+
   return (
-    '<article class="agents"><small>AGENT SETTINGS</small><h1>Agent 设置</h1><p>分别指定谁来主持现场、谁来整理成文。修改从本作下一次调用生效。</p>' +
+    '<article class="agents"><h1>' +
+    (defaults ? '开玩前配置' : 'Agent 设置') +
+    '</h1><p>' +
+    (defaults
+      ? '设置新作品默认使用的主持和编辑，开团时还可以单独调整。'
+      : '分别指定主持和编辑。修改从本作下一次调用生效。') +
+    '</p>' +
     roles()
       .map((role) => {
-        const pref = state.profiles[role],
+        const pref = (defaults ? state.defaults : state.profiles)[role],
           provider = pref.provider,
           cfg = pref.hosts[provider] || {}
         return (
@@ -323,6 +339,9 @@ function agents() {
           roleName(role) +
           '</h3><span>' +
           esc(hostName(provider)) +
+          (provider === 'claude'
+            ? ' · ' + esc(routeNames[cfg.connection?.mode || 'inherit'])
+            : '') +
           '　·　' +
           esc(cfg.model || '沿用 CLI 模型') +
           '　·　' +
@@ -351,97 +370,213 @@ function agents() {
 function roles() {
   return ['gm', 'editor']
 }
-function configure(role) {
-  const pref = state.profiles[role],
-    draft = structuredClone(pref.hosts)
-  let host = pref.provider
-  function fields() {
+function configure(role, creating = false) {
+  const defaults = !state.book
+  const pref = (defaults ? state.defaults : state.profiles)[role]
+  const draft = structuredClone(pref.hosts)
+  let host = pref.provider,
+    secret = '',
+    authenticating = false
+  const cfg = () => (draft[host] ??= {})
+  const conn = () => (cfg().connection ??= { mode: 'inherit' })
+  function draw() {
     const h = state.hosts[host],
-      cfg = draft[host] || {},
-      model = cfg.model || ''
-    const levels =
-      host === 'codex'
-        ? h.models.find((x) => x.id === model)?.efforts || []
-        : h.efforts
-    return (
-      '<div class="form-fields"><label>宿主<select id="provider">' +
+      settings = cfg(),
+      model = settings.model || ''
+    const isClaude = host === 'claude',
+      c = isClaude ? conn() : {},
+      custom = c.mode === 'custom'
+    const models =
+      isClaude && c.mode === 'subscription'
+        ? ['sonnet', 'opus', 'haiku'].map((id) => ({ id, label: id }))
+        : h.models
+    const levels = isClaude
+      ? h.efforts
+      : (models.find((x) => x.id === model)?.efforts ?? h.efforts)
+    const customModel = custom || (model && !models.some((x) => x.id === model))
+    const fields = $('#profile-fields')
+    fields.innerHTML =
+      '<div class="form-fields"><label>Agent 宿主<select id="provider">' +
       ['codex', 'claude'].map((x) => option(x, hostName(x), host)).join('') +
       '</select></label>' +
-      '<label>模型<select id="models">' +
+      (isClaude
+        ? '<label>Claude 接入方式<select id="route">' +
+          Object.entries(routeNames)
+            .map(([k, v]) => option(k, v, c.mode))
+            .join('') +
+          '</select></label>'
+        : '') +
+      (c.mode === 'subscription'
+        ? '<div><button type="button" id="login">登录官方订阅</button> <button type="button" id="check-login">检查登录状态</button><p id="auth-status" role="status"></p></div>'
+        : '') +
+      (custom
+        ? '<label>供应商 Base URL<input required id="endpoint" type="url" placeholder="https://你的供应商/anthropic" value="' +
+          esc(c.endpoint) +
+          '"></label>' +
+          '<label>鉴权方式<select id="auth">' +
+          option('bearer', 'Bearer Token', c.auth || 'bearer') +
+          option('apiKey', 'x-api-key', c.auth) +
+          '</select></label>' +
+          '<label>供应商密钥<input id="secret" type="password" autocomplete="new-password" placeholder="' +
+          (c.keyId ? '已保存，留空继续使用' : '输入供应商提供的密钥') +
+          '"></label>'
+        : '') +
+      '<label ' +
+      (custom ? 'hidden' : '') +
+      '>模型<select id="models">' +
       option('', '沿用 CLI 当前模型', model) +
-      h.models.map((m) => option(m.id, m.label, model)).join('') +
-      option(
-        '__custom',
-        '自行输入模型 ID',
-        model && !h.models.some((m) => m.id === model) ? '__custom' : null,
-      ) +
+      models.map((m) => option(m.id, m.label, model)).join('') +
+      option('__custom', '自行输入模型 ID', customModel ? '__custom' : null) +
       '</select></label>' +
       '<label id="custom-row" ' +
-      (model && !h.models.some((m) => m.id === model) ? '' : 'hidden') +
-      '>模型 ID<input id="model-id" value="' +
+      (customModel ? '' : 'hidden') +
+      '>模型 ID<input id="model-id" placeholder="输入供应商支持的模型 ID" value="' +
       esc(model) +
-      '" placeholder="输入你的服务支持的模型 ID"></label>' +
+      '"></label>' +
       '<label>推理强度（effort）<select id="effort">' +
-      option('', '沿用 CLI 默认', cfg.effort || '') +
-      levels.map((x) => option(x, x, cfg.effort)).join('') +
+      option('', '沿用 CLI 默认', settings.effort || '') +
+      levels.map((x) => option(x, x, settings.effort)).join('') +
       '</select></label>' +
       '<p class="muted">' +
       esc(
         h.error ||
-          (host === 'claude'
-            ? '留空沿用 Claude Code 已配置的模型服务。effort 档位来自本机 CLI，最终支持情况由后端决定。'
-            : '档位来自本机 Codex 模型目录。自定义模型可使用其默认强度。'),
+          (isClaude
+            ? c.mode === 'inherit'
+              ? '使用本机 Claude Code 已配置的账号或供应商。'
+              : custom
+                ? '使用兼容 Anthropic Messages 的地址。effort 最终由该服务执行。'
+                : '在浏览器完成登录，订阅凭据由 Claude Code 管理。'
+            : '已知模型显示其支持的档位，自定义模型的档位由 CLI 验证。'),
       ) +
       '</p></div>'
-    )
-  }
-  const drawing = () => {
-    const box = $('#profile-fields')
-    box.innerHTML = fields()
     $('#provider').onchange = (e) => {
       host = e.target.value
-      drawing()
+      draw()
+    }
+    if (isClaude)
+      $('#route').onchange = (e) => {
+        const mode = e.target.value
+        cfg().connection = { ...c, mode }
+        cfg().model = ''
+        cfg().effort = ''
+        draw()
+      }
+    if (custom) {
+      $('#secret').value = secret
+      $('#secret').oninput = (e) => {
+        secret = e.target.value
+      }
+      $('#endpoint').oninput = (e) => {
+        c.endpoint = e.target.value
+      }
+      $('#auth').onchange = (e) => {
+        c.auth = e.target.value
+      }
+    }
+    if (c.mode === 'subscription') {
+      async function authorize(login) {
+        if (authenticating) return
+        authenticating = true
+        const status = $('#auth-status')
+        status.textContent = login ? '请在浏览器中完成登录…' : '正在检查…'
+        $('#save').disabled = true
+        fields.inert = true
+        try {
+          const r = await window.desk.call(
+            login ? 'subscription-login' : 'subscription-status',
+          )
+          status.textContent = r.signedIn
+            ? '官方订阅已登录'
+            : '尚未登录官方订阅'
+        } catch {
+          status.textContent = '未能完成登录，请重新尝试'
+        } finally {
+          authenticating = false
+          $('#save').disabled = false
+          fields.inert = false
+        }
+      }
+      $('#login').onclick = () => authorize(true)
+      $('#check-login').onclick = () => authorize(false)
     }
     $('#models').onchange = (e) => {
       const id = e.target.value
-      draft[host] = { model: id === '__custom' ? '' : id, effort: '' }
+      settings.model = id === '__custom' ? '' : id
+      settings.effort = ''
       if (id === '__custom') {
         $('#custom-row').hidden = false
         $('#model-id').value = ''
         $('#model-id').focus()
-        if (host === 'codex')
-          $('#effort').innerHTML = option('', '沿用 CLI 默认', '')
-      } else drawing()
+        if (!isClaude)
+          $('#effort').innerHTML =
+            option('', '沿用 CLI 默认', '') +
+            h.efforts.map((x) => option(x, x, '')).join('')
+      } else draw()
     }
     $('#model-id').oninput = (e) => {
-      draft[host] = { ...draft[host], model: e.target.value }
+      settings.model = e.target.value
     }
     $('#effort').onchange = (e) => {
-      draft[host] = { ...draft[host], effort: e.target.value }
+      settings.effort = e.target.value
     }
   }
   form(
-    roleName(role),
-    ' <div id="profile-fields"></div>',
-    '保存配置',
-    async () => {
+    creating ? '开团前选择主持' : roleName(role),
+    (creating
+      ? '<label>本次作品名<input name="title" value="回潮站夜话" maxlength="80" required></label>'
+      : '') +
+      '<div id="profile-fields"></div><p role="alert" id="profile-error"></p>',
+    creating ? '开始游玩' : '保存配置',
+    async (data) => {
+      if (authenticating || busy) return
+      const input = { provider: host, ...cfg() }
+      if (host === 'claude' && conn().mode === 'custom') input.secret = secret
       if ($('#models').value === '__custom' && !$('#model-id').value.trim()) {
         $('#model-id').focus()
         return
       }
-      modal.close()
-      await task('profile', {
-        book: state.active,
-        role,
-        provider: host,
-        ...(draft[host] || {}),
-      })
+      $('#save').disabled = true
+      const ok = creating
+        ? await task('create', { title: data.get('title'), gm: input })
+        : await task('profile', {
+            book: state.active,
+            scope: defaults ? 'defaults' : 'book',
+            role,
+            ...input,
+          })
+      $('#save').disabled = false
+      if (ok) {
+        secret = ''
+        modal.close()
+        if (creating) {
+          goBook()
+          render()
+        }
+      } else $('#profile-error').textContent = bar.textContent
     },
   )
-  drawing()
+  const cleanup = () => {
+    if (authenticating) window.desk.call('stop')
+    $('#form-body').replaceChildren()
+    onForm = null
+    secret = ''
+  }
+  modal.addEventListener('close', cleanup, { once: true })
+  draw()
 }
 function render() {
-  if (!state?.book) return shelf()
+  if (!state?.book) {
+    if (tab === 'defaults') {
+      $('#context').textContent = '本地书架 / 新作品默认设置'
+      main.innerHTML =
+        '<div class="workspace">' +
+        button('返回书架', 'back-shelf') +
+        agents() +
+        '</div>'
+      return
+    }
+    return shelf()
+  }
   $('#context').textContent = state.book.branch + '　 /　 ' + state.book.title
   const tabs = {
     play: '游玩现场',
@@ -500,17 +635,17 @@ document.addEventListener('click', async (e) => {
     return
   }
   if (busy) return
-  if (a === 'new')
-    return form(
-      '以《回潮站夜话》开篇',
-      '<label>本次作品名<input name="title" value="回潮站夜话" maxlength="80" required></label>',
-      '开始游玩',
-      (data) => {
-        modal.close()
-        goBook()
-        task('create', { title: data.get('title') })
-      },
-    )
+  if (a === 'defaults') {
+    tab = 'defaults'
+    render()
+    return
+  }
+  if (a === 'back-shelf') {
+    tab = 'play'
+    render()
+    return
+  }
+  if (a === 'new') return configure('gm', true)
   if (a === 'open' || a === 'select') {
     goBook()
     await task(a, { id: el.dataset.id })

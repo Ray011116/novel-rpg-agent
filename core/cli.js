@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
+import { claudeConnection } from './connections.js'
 import { launcher } from './platform.js'
 
 export const providers = ['codex', 'claude']
@@ -23,19 +24,23 @@ export function cleanProfile(value) {
   if (model && !/^[a-zA-Z0-9][\w.:/@+-]{0,150}$/.test(model))
     throw Error('模型 ID 格式不正确')
   if (effort && !effortNames.includes(effort)) throw Error('未知的推理强度')
-  return { provider: value.provider, model, effort }
+  const result = { provider: value.provider, model, effort }
+  if (value.provider === 'claude')
+    result.connection = claudeConnection(value.connection)
+  return result
 }
 
 export function capture(
   command,
   args,
-  { cwd, input = '', signal, timeout = 150000 } = {},
+  { cwd, input = '', signal, env, timeout = 150000 } = {},
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Error('已停止'))
     const [bin, ...prefix] = launcher(command)
     const child = spawn(bin, [...prefix, ...args], {
       cwd,
+      env,
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: 'pipe',
@@ -88,6 +93,11 @@ export function capture(
         } catch {
           /* Not a JSON envelope. */
         }
+        if (env?.ANTHROPIC_BASE_URL) {
+          for (const key of [env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_API_KEY]) {
+            if (key) reason = String(reason).replaceAll(key, '[已隐藏]')
+          }
+        }
         return reject(
           Error(command + ' · ' + (reason || '退出码 ' + code).slice(-650)),
         )
@@ -130,7 +140,7 @@ export async function discover() {
             provider,
             version,
             models: await modelCatalog(),
-            efforts: [],
+            efforts: ['low', 'medium', 'high'],
           }
         const help = await capture('claude', ['--help'], { timeout: 8000 })
         const levels =
@@ -155,7 +165,7 @@ export function checkProfile(value, hosts) {
   if (!host || host.error) throw Error(host?.error || 'CLI 不可用')
   const levels =
     p.provider === 'codex'
-      ? host.models.find((m) => m.id === p.model)?.efforts
+      ? (host.models.find((m) => m.id === p.model)?.efforts ?? host.efforts)
       : host.efforts
   if (p.effort && !levels?.includes(p.effort))
     throw Error('当前模型或宿主没有声明支持这个 effort，请改选或沿用默认')
@@ -174,11 +184,18 @@ export function overrides(profile) {
   return args
 }
 
-export async function generate(profile, prompt, signal) {
+export async function generate(profile, prompt, signal, context = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'novelrpg-run-'))
   try {
     if (profile.provider === 'claude') {
+      if (
+        profile.connection?.mode &&
+        profile.connection.mode !== 'inherit' &&
+        !context.env
+      )
+        throw Error('缺少所选供应商的运行配置')
       const args = [
+        ...(context.args || []),
         '-p',
         '--output-format',
         'json',
@@ -192,8 +209,15 @@ export async function generate(profile, prompt, signal) {
         ...overrides(profile),
       ]
       const reply = JSON.parse(
-        await capture('claude', args, { cwd: dir, input: prompt, signal }),
+        await capture('claude', args, {
+          cwd: dir,
+          input: prompt,
+          signal,
+          env: context.env,
+        }),
       )
+      if (reply.is_error && profile.connection?.mode === 'custom')
+        throw Error('自定义供应商请求失败，请核对地址、模型、密钥和 effort')
       if (reply.is_error || !reply.result)
         throw Error(reply.result || 'Claude 没有返回正文')
       return reply.result

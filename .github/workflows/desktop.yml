@@ -29,5 +29,5 @@ jobs:
         run: node tests/package-smoke.js
       - uses: actions/upload-artifact@v4
         with:
-          name: NovelRPG-0.1.0-${{ runner.os }}-${{ runner.arch }}
+          name: NovelRPG-0.1.1-${{ runner.os }}-${{ runner.arch }}
           path: dist/*.zip
