@@ -517,3 +517,6 @@ input {
 .setup button {
   justify-self: start;
 }
+.usage table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.usage th, .usage td { text-align: right; padding: .6em .4em; border-bottom: 1px solid #abb9b0; }
+.usage th:first-child { text-align: left; }

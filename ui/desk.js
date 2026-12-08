@@ -683,6 +683,51 @@ function quickLabel() {
   el.title = '调整' + roleName(role) + '的模型和 effort'
 }
 $('#quick-model').onclick = () => configure(tab === 'editor' ? 'editor' : 'gm')
+function usagePanel() {
+  const book = state.book
+  const rows = book.usage || []
+  const current = book.pending?.newVolume || book.scenes.at(-1)?.volume
+  function row(label, group) {
+    const calls = group.reduce((n, r) => n + r.calls, 0)
+    const cells = ['input', 'output', 'cached']
+      .map((key) => {
+        const known = group.reduce((n, r) => n + r[key + '_known'], 0)
+        const sum = group.reduce((n, r) => n + (r[key] || 0), 0)
+        const amount = known ? sum.toLocaleString('zh-CN') : '—'
+        return (
+          '<td>' +
+          amount +
+          (known < calls
+            ? '<small>　' + (calls - known) + ' 次未报告</small>'
+            : '') +
+          '</td>'
+        )
+      })
+      .join('')
+    return (
+      '<tr><th scope="row">' +
+      esc(label) +
+      '</th>' +
+      cells +
+      '<td>' +
+      calls +
+      '</td></tr>'
+    )
+  }
+  return (
+    '<article class="usage"><h1>Token 用量</h1><table><thead><tr><th>范围</th><th>输入</th><th>输出</th><th>命中缓存</th><th>调用次数</th></tr></thead><tbody>' +
+    row('本书', rows) +
+    row(
+      '本卷 · ' + (current || '待开篇'),
+      rows.filter((r) => r.volume === current),
+    ) +
+    rows
+      .filter((r) => r.volume !== current)
+      .map((r) => row(r.volume, [r]))
+      .join('') +
+    '</tbody></table><p>输入包含命中缓存的 token。从 0.1.6 开始，按宿主实际报告累计本客户端的创作调用，含重新生成。旧版用量无法回填。</p></article>'
+  )
+}
 function render() {
   quickLabel()
   if (!state?.book) {
@@ -712,6 +757,7 @@ function render() {
     history: '历史实录',
     editor: '卷末编写',
     agents: 'Agent 设置',
+    usage: 'Token 用量',
   }
   main.innerHTML =
     '<div class="workspace"><nav aria-label="作品工作区">' +
@@ -725,7 +771,7 @@ function render() {
       )
       .join('') +
     '</nav>' +
-    { play, history, editor: edit, agents }[tab]() +
+    { play, history, editor: edit, agents, usage: usagePanel }[tab]() +
     '</div>'
 }
 async function act(intent, suggestion) {

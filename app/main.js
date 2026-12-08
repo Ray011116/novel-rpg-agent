@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { addUserBinPaths } from '../core/platform.js'
 import { cleanProfile, checkProfile, discover, generate } from '../core/cli.js'
+import { metered } from '../core/usage.js'
 import {
   decodeManuscript,
   editorialInput,
@@ -103,17 +104,29 @@ async function operate(name, input) {
     case 'prepare': {
       if (b) throw Error('请从书架准备新作')
       const p = checkProfile(profile({ profiles: store.defaults }, 'gm'), hosts)
-      const raw = await generate(p, openingPrompt(input), controller.signal)
+      const prompt = openingPrompt(input)
+      const brief = {
+        genre: input.genre,
+        scale: input.scale,
+        angle: input.angle,
+        premise: input.premise,
+      }
+      const receipts =
+        JSON.stringify(store.pendingOpening?.brief) === JSON.stringify(brief)
+          ? store.pendingOpening.receipts
+          : []
+      const ask = metered(generate, async (receipt) => {
+        receipts.push(receipt)
+        store.pendingOpening = { brief, receipts }
+        await persist()
+      })
+      const raw = await ask(p, prompt, controller.signal)
       const seed = decodeOpening(raw, input)
       store.setup = {
         id: randomUUID(),
         seed,
-        brief: {
-          genre: input.genre,
-          scale: input.scale,
-          angle: input.angle,
-          premise: input.premise,
-        },
+        brief,
+        receipts: [...receipts],
       }
       await persist()
       break
@@ -125,12 +138,19 @@ async function operate(name, input) {
       const root = path.join(app.getPath('userData'), 'works', randomUUID())
       const p = checkProfile(profile({ profiles: store.defaults }, 'gm'), hosts)
       notify('主持正在准备全书纲和第一卷')
-      const plans = await openingPlans(p, seed, controller.signal)
+      const receipts = (store.setup.receipts ??= [])
+      const ask = metered(generate, async (receipt) => {
+        receipts.push(receipt)
+        await persist()
+      })
+      const plans = await openingPlans(p, seed, controller.signal, ask)
       await work(root, 'create', {
         title: seed.title,
         seed: { ...seed, facts: [...seed.facts, ...plans] },
       })
+      await work(root, 'usage-add', { volume: seed.opening.volume, receipts })
       delete store.setup
+      delete store.pendingOpening
       await register(root)
       break
     }
@@ -204,7 +224,16 @@ async function operate(name, input) {
           throw Error('现场已变化，请刷新')
       }
       notify('行动已保存 · 主持正在续写')
-      await hostTurn(b.root, saved, p, controller.signal, generate, notify)
+      await hostTurn(
+        b.root,
+        saved,
+        p,
+        controller.signal,
+        generate,
+        notify,
+        (volume, receipt) =>
+          work(b.root, 'usage-add', { volume, receipts: [receipt] }),
+      )
       break
     }
     case 'draft': {
@@ -217,9 +246,13 @@ async function operate(name, input) {
         input.slots,
       )
       notify('编辑正在整理本卷实录')
-      const text = decodeManuscript(
-        await generate(p, prompt, controller.signal),
+      const ask = metered(generate, (receipt) =>
+        work(b.root, 'usage-add', {
+          volume: input.volume,
+          receipts: [receipt],
+        }),
       )
+      const text = decodeManuscript(await ask(p, prompt, controller.signal))
       if (!text) throw Error('编辑返回了空稿')
       b.draft = {
         text,

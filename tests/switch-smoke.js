@@ -38,7 +38,7 @@ else {
      : source.includes('等末班车回来，我就还你钥匙。')
      ? {scene:'阿遥说起了当年的承诺。',cited:['promise.key','legacy.ticket'],choices:['留下','返回'],changes:[]}
      : {scene:'第'+(runs.length/2)+'幕已完成。',choices:['留下','返回'],changes:[]}
-   console.log(JSON.stringify({result:JSON.stringify(response)}))
+   console.log(JSON.stringify({result:JSON.stringify(response),usage:{input_tokens:10,cache_read_input_tokens:6,cache_creation_input_tokens:4,output_tokens:3}}))
   }},100)
 }
 `,
@@ -86,6 +86,14 @@ try {
     effort: 'high',
   })
   assert.equal(s.book.scenes.at(-1).intent, '留下')
+  await p.getByRole('button', { name: 'Token 用量' }).click()
+  const totals = p.getByRole('row', { name: /本书/ })
+  assert.deepEqual(await totals.locator('td').allTextContents(), [
+    '80',
+    '12',
+    '24',
+    '4',
+  ])
   await p.locator('#home').click()
   await p.getByRole('button', { name: '开玩前配置' }).click()
   await p.getByRole('button', { name: '配置', exact: true }).first().click()

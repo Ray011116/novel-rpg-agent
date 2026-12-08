@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { craft, decodeScene, playPrompt, work } from './story.js'
 import { generate } from './cli.js'
+import { metered } from './usage.js'
 
 function json(text) {
   return JSON.parse(
@@ -86,10 +87,14 @@ export async function hostTurn(
   signal,
   ask = generate,
   status = () => {},
+  saveUsage,
 ) {
   const stamp = { head: state.head, branch: state.branch }
+  let request = ask
   const direction = await privately(async () => {
     const gm = await work(root, 'backstage', stamp)
+    if (saveUsage)
+      request = metered(ask, (receipt) => saveUsage(gm.volume, receipt))
     if (gm.cached)
       return {
         head: stamp.head,
@@ -99,7 +104,7 @@ export async function hostTurn(
     let performance
     if (gm.role) {
       status('配角正在回应')
-      performance = await ask(
+      performance = await request(
         profile,
         '你是指定的故事配角。根据你知道的事提出此时想做的动作或台词，最多 300 字。问到当年的原话时，照录 recollections 中自己听见的 quote；只有 summary 时只作转述。没有亲眼见到的事情不要假定，也不要替其他人作决定。\n' +
           JSON.stringify(gm.role),
@@ -109,7 +114,7 @@ export async function hostTurn(
     }
     status('主持正在筹备本幕')
     const proposal = json(
-      await ask(profile, gmPrompt(state, gm, performance), signal),
+      await request(profile, gmPrompt(state, gm, performance), signal),
     )
     if (
       !Array.isArray(proposal.notes ?? []) ||
@@ -119,7 +124,7 @@ export async function hostTurn(
     return work(root, 'direction', { ...stamp, id: randomUUID(), proposal })
   }, signal)
   status('主持正在续写公开现场')
-  const text = await ask(
+  const text = await request(
     profile,
     playPrompt(state, direction.references) +
       '\n此刻玩家可观察到的后果\n' +

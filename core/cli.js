@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { launcher } from './platform.js'
+import { reportedUsage } from './usage.js'
 
 export const providers = ['codex', 'claude']
 const effortNames = [
@@ -29,7 +30,7 @@ export function cleanProfile(value) {
 export function capture(
   command,
   args,
-  { cwd, input = '', signal, timeout = 150000, env } = {},
+  { cwd, input = '', signal, timeout = 150000, env, onOutput } = {},
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Error('已停止'))
@@ -80,6 +81,7 @@ export function capture(
     child.once('close', (code) => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
+      onOutput?.(out)
       if (failure) return reject(failure)
       if (code !== 0) {
         // Claude sometimes writes a structured provider error to stdout.
@@ -233,8 +235,10 @@ export function overrides(profile) {
   return args
 }
 
-export async function generate(profile, prompt, signal) {
+export async function generate(profile, prompt, signal, report) {
   const dir = await mkdtemp(path.join(tmpdir(), 'novelrpg-run-'))
+  const onOutput =
+    report && ((out) => report(reportedUsage(profile.provider, out)))
   try {
     if (profile.provider === 'claude') {
       const args = [
@@ -257,6 +261,7 @@ export async function generate(profile, prompt, signal) {
           cwd: dir,
           input: prompt,
           signal,
+          onOutput,
           env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
         }),
       )
@@ -273,6 +278,7 @@ export async function generate(profile, prompt, signal) {
     )
     const args = [
       'exec',
+      '--json',
       '--ephemeral',
       '--skip-git-repo-check',
       '--sandbox',
@@ -305,7 +311,7 @@ export async function generate(profile, prompt, signal) {
     }
     const file = path.join(dir, 'reply.txt')
     args.push(...overrides(profile), '--output-last-message', file, '-')
-    await capture('codex', args, { cwd: dir, input: prompt, signal })
+    await capture('codex', args, { cwd: dir, input: prompt, signal, onOutput })
     return await readFile(file, 'utf8')
   } finally {
     await rm(dir, { recursive: true, force: true })

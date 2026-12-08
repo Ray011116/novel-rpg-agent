@@ -415,6 +415,18 @@ def apply_costs(fields, proposal, facts):
     return changes
 
 
+def usage_totals(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_usage'").fetchone():
+        return []
+    return [dict(row) for row in db.execute("""
+        SELECT volume, COUNT(*) AS calls,
+               SUM(input) AS input, COUNT(input) AS input_known,
+               SUM(output) AS output, COUNT(output) AS output_known,
+               SUM(cached) AS cached, COUNT(cached) AS cached_known
+        FROM desktop_usage GROUP BY volume ORDER BY MIN(rowid)
+    """)]
+
+
 def command(root, req):
     op = req["op"]
     if op == "create":
@@ -426,10 +438,21 @@ def command(root, req):
                             op="init", session=True, title=req["title"]))
     with closing(connect(root)) as db:
         db.execute("BEGIN" if op in ("view", "backstage") else "BEGIN IMMEDIATE")
+        if op == "usage-add":
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_usage(
+                id TEXT PRIMARY KEY, volume TEXT NOT NULL, input INTEGER, output INTEGER, cached INTEGER)""")
+            for item in req["receipts"]:
+                counts = [item[k] for k in ("input", "output", "cached")]
+                require(all(v is None or type(v) is int and v >= 0 for v in counts), "无效的 token 计数")
+                db.execute("INSERT INTO desktop_usage VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                           (item["id"], req["volume"], *counts))
+            db.commit()
+            return {"ok": True}
         active = db.execute("SELECT value FROM meta WHERE name='active'").fetchone()
         branch = active[0] if active else "main"
         state = view(root, db, branch, for_host=op != "view")
         if op == "view":
+            state["usage"] = usage_totals(db)
             return state
         require(
             req["branch"] == branch and req["head"] == state["head"],
