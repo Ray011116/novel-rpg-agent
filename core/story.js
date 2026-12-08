@@ -46,6 +46,10 @@ function boundedText(value, name, max) {
   return value.trim()
 }
 
+const publicChecks = '逐项检查可选行动。结果不确定且成败会改变后续时，在 checks 给出 {choice,rank,modifier,dc,stakes,basis}。choice 须与选项原文一致，rank 取 0/2/4/6，modifier 为 -5 到 5，dc 取 8/12/16/20。说明熟练和情境依据、成功与失败的不同后果，交给玩家在行动前决定。有把握的常规操作直接结算；所有建议都无实质风险时填 []。'
+
+const volumeLength = (input) => boundedText(input.volumeLength ?? '8–12 万汉字', '单卷篇幅', 80)
+
 export function openingPrompt(input) {
   const genre = boundedText(input.genre, '题材', 100),
     scale = boundedText(input.scale, '篇幅', 60)
@@ -58,11 +62,12 @@ export function openingPrompt(input) {
     (/奇幻|异世界|魔法/.test(genre)
       ? '\n玩家选择了幻想世界。在 setting 写一条具体的当地规律和限制，让它在 scene 中产生玩家看得见的效果，并使至少两种做法有不同代价。依玩家要求决定魔法常见还是罕见；主角不会施法也能同施法者、生物或当地习俗发生有趣的互动。公路故事还要让一趟行程和一位有自己目的的旅伴或过客成为行动的一部分。对照第一幕：若普通工具能原样替代全部奇幻元素而选择和后果都不变，重构这件事再输出。'
       : '') +
-    '\n只返回 JSON {title,setting,volume,chapter,scene,choices,fields}。所有除 choices、fields 外的字段都是字符串；choices 必须是三个行动文字字符串的数组，例如 ["接起电话","关掉电源","请同伴听一听"]，每条不超过 500 字，不加编号、对象或自定义项。fields 是若干 {group,label,value}，value 为简短文字、非负整数或 {current,max}。包括身份、手艺、持有物和适合本作的专属项。' +
+    '\n只返回 JSON {title,setting,volume,chapter,scene,choices,fields}。所有除 choices、fields 外的字段都是字符串；choices 必须是三个行动文字字符串的数组，例如 ["接起电话","关掉电源","请同伴听一听"]，每条不超过 500 字，不加编号、对象或自定义项。fields 是若干 {group,label,value}，value 为简短文字、非负整数或 {current,max}。包括身份、手艺（按实际擅长程度注明熟练 +0/+2/+4/+6）、持有物和适合本作的专属项。短期悬念留在现场，开场有值得冒险的选项时提供 checks。' +
     '\n' +
+    publicChecks + '\n' +
     craft('presets.md', '题材可以自由命名', '## 建卡与查看') +
     '\n玩家的开团约定\n' +
-    JSON.stringify({ genre, scale, angle, premise })
+    JSON.stringify({ genre, scale, volumeLength: volumeLength(input), angle, premise })
   )
 }
 
@@ -75,8 +80,8 @@ export function decodeOpening(raw, input) {
     chapter: boundedText(d.chapter, '章名', 120),
     text: boundedText(d.scene, '开场', 24000),
   }
-  const { choices } = decodeScene(
-    JSON.stringify({ scene: opening.text, choices: d.choices, changes: [] }),
+  const { choices, checks } = decodeScene(
+    JSON.stringify({ scene: opening.text, choices: d.choices, checks: d.checks, changes: [] }),
   )
   if (!Array.isArray(d.fields) || d.fields.length < 1 || d.fields.length > 32)
     throw Error('开局需要一张有效的角色卡')
@@ -105,10 +110,12 @@ export function decodeOpening(raw, input) {
     rows.push({ group, label, key })
     facts.push({ key, value, audience: ['player'] })
   }
+  facts.push({ key: 'book.volumeLength', value: volumeLength(input), audience: ['player'], pinned: true })
+  if (checks.length) facts.push({ key: 'desk.checks', value: checks, audience: ['player'] })
   facts.unshift({ key: 'sheet.player', value: rows, audience: ['player'] })
   return {
     title,
-    setting: [input.genre, input.scale, input.premise, setting]
+    setting: [input.genre, input.scale, '单卷成书目标：' + volumeLength(input), input.premise, setting]
       .filter(Boolean)
       .join('\n\n'),
     opening,
@@ -126,7 +133,7 @@ export function playPrompt(state, references = [], discoveries = []) {
       .filter(Boolean),
     references,
     discoveries,
-    card: state.fields.map(({ key, label, value }) => ({ key, label, value })),
+    card: state.fields.map(({ key, group, label, value }) => ({ key, group, label, value })),
     setting: state.setting?.slice(0, 10000),
     memory: [
       ...(state.memory || []).filter((f) => f.pinned),
@@ -136,11 +143,11 @@ export function playPrompt(state, references = [], discoveries = []) {
     action: state.pending,
   }
   return (
-    '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。用三到六个自然段还原在场者的反应，停在值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
+    '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。写到已提交行动与条件分支的后果落地。重要交锋写足反应，普通检修、等待或赶路可以一笔带过，跨到值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
     '只返回 JSON 对象，含 scene（现场正文，不含菜单），choices（三个做法不同的具体行动字符串，自定义项由客户端补），changes（已发生的数值增减，数组成员仅含 key 与整数 delta，无变化填 []）。仅能调整卡上已经存在的数字或 current/max 资源。不要擅自补齐未知属性。\n' +
-    '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
-    '旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
-    '下轮建议行动若结果不确定且有实质代价，可附 checks 数组，每项 {choice,rank,modifier,dc,stakes,basis}。choice 是对应选项的完整原文，rank 从实际卡项取 0/2/4/6，modifier 为 -5 到 5，dc 为 8/12/16/20，stakes 写明成功失败各自后果，basis 交代熟练度和修正的来历。普通行动免掷。新卷从已发生的后果切入。\n' +
+    '新结识且已知道姓名的配角可列在 contacts（姓名字符串数组）。可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。正文回答了卡片上待定的事项，就按原 group 和 label 覆写该项，包括成功、错过或交接。已有数值只用 changes。无需变化时留空。\n' +
+    '可附 beat={focus,outcome}。focus 沿用本卷同一局部问题的短名称；outcome 摘录 scene 中一句已经发生的公开变化。只记结果，续幕将据此判断是否仍在原地。旧事回扣时，references 中的 quote 才是当时原话；只有 summary 时只作转述。cited 是本幕实际使用的 references 的 key 数组。玩家知道的往事也要按配角各自所知演绎。新出现的重要承诺或对白可附 recollections 数组，每项 {summary,people,places,heardBy,quote,promise}。quote 为 scene 中唯一的连续原句；heardBy 只列此句明确听见的配角 ID，不清楚就留空。公开和私下谈话分别写。promise 可省略，未兑现填 open，已兑现填 fulfilled。\n' +
+    publicChecks + '\n新卷从已发生的后果切入。\n' +
     '有人作证时把“谁亲历哪件事、谁听谁转述”写进 summary；heardBy 包含实际说出这段话的具名角色。只依据本幕演出的内容登记新记忆。若玩家请知情者复述原话且现场材料已经核实，请让这句话逐字出现在对白中，读清 summary 里是谁向谁承诺。已明确兑现旧承诺时，可用 settled 数组给出 references 中该承诺的 key。到达新地点时用 location 写玩家已确认的地名，供下次重逢取材。\n' +
     '写完 scene 再拟菜单。先让被问的人实际回答，让已承诺去做的事落到结果；把道具持有人、人物是否已经抵达、亲耳听见与转述分别核对。选项里用到的新证据必须先在 scene 中让玩家看见或听见。删掉上一幕已经证伪或已经执行完的办法。若正文中呈现了 discoveries 中的事实，附 reveals 数组，每项 {index,excerpt}，index 从 1 开始，excerpt 是本幕正文中呈现这件事的完整原句。\n' +
     craft('roles.md', '一次出场的人物', '\u0000') +
@@ -261,6 +268,7 @@ export function decodeScene(raw) {
     throw Error('选项的检定建议无效，请重试')
   return {
     scene: data.scene.trim(),
+    beat: data.beat,
     reveals: Array.isArray(data.reveals) ? data.reveals.filter(r =>
       Number.isSafeInteger(r?.index) && r.index > 0 && typeof r.excerpt === 'string' &&
       r.excerpt.trim() && data.scene.includes(r.excerpt)) : [],
@@ -289,6 +297,9 @@ export function editorialInput(state, volume, selected) {
   if (selected !== undefined && pages.length !== selected.length)
     throw Error('所选素材已变化，请刷新')
   if (!pages.length) throw Error('本卷还没有实录')
+  const earlier = new Set(all.slice(0, all.indexOf(pages[0])).map(p => p.slot))
+  const previous = state.chapters?.filter(p => p.volume === volume && p.sources?.length &&
+    p.sources.every(s => earlier.has(s.slot))).at(-1)
   const excerpts = pages
     .map((p) =>
       p.intent
@@ -305,7 +316,11 @@ export function editorialInput(state, volume, selected) {
     sources: pages.map((p) => ({ slot: p.slot, revision: p.source })),
     prompt:
       '将以下亲历场景重组为一章中文轻小说，保持视角与人物声音一致，保留关键对白。只返回一个 JSON 对象，text 字段放完整小说正文，用换行分段。去掉菜单、骰值和界面提示，忠于已发生的事实。全部素材已附在下方。\n\n' +
-      craft('writing.md', '写新章时问', '## 首读、核实和交稿') +
+      '本卷单卷目标：' + (state.volumeLength || '沿用作品已有约定') +
+      '。这是全卷的目标；本章仅使用所选素材。实录不足时忠实写短。' +
+      '\n本卷此前定稿的最后一段（仅供衔接）：' +
+      (previous?.text || '').slice(-900) + '\n' +
+      craft('writing.md', '对照这卷约定的目标', '## 首读、核实和交稿') +
       '\n' +
       craft('writing.md', '1. 从头只读成稿', '3. 定稿时') +
       '\n公开写作约定\n' +

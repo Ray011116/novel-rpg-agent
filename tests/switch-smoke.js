@@ -32,7 +32,7 @@ else {
    clearInterval(timer)
    const source = fs.readFileSync(0,'utf8')
    const response = source.includes('为已选定的公开开场') || source.includes('你担任幕后主持')
-     ? {series:'核心矛盾',volumePlan:'本卷两条路线',cue:'灯亮了。',notes:[]}
+     ? {series:'核心矛盾',volumePlan:'本卷两条路线',volumeArc:{question:'谁来值班',stages:[{situation:'接到委托',consequence:'晚班延时',plannedHan:40000},{situation:'改走水路',consequence:'找到替班人',plannedHan:40000}],payoff:'沿途恢复通邮'},cue:'灯亮了。',notes:[]}
      : source.includes('与玩家准备中文单人日轻跑团')
      ? {title:'月面邮局',setting:'月面邮递员',volume:'第一卷',chapter:'夜班初至',scene:'信箱响了。',choices:['开箱','等同事'],fields:[{group:'背包',label:'钥匙',value:1}]}
      : source.includes('等末班车回来，我就还你钥匙。')
@@ -101,10 +101,13 @@ try {
   await p.getByRole('button', { name: '保存配置' }).click()
   await p.getByRole('button', { name: '返回书架', exact: true }).click()
   await p.getByRole('button', { name: '共创开团' }).click()
+  assert.equal(await p.locator('#volume-length').inputValue(), '8–12 万汉字')
   await p.getByRole('button', { name: '拟定开场与角色卡' }).click()
   await p.getByRole('button', { name: '采用这份开场' }).click()
   await p.getByRole('heading', { name: '夜班初至' }).waitFor()
   await p.getByText('钥匙', { exact: true }).waitFor()
+  await p.getByRole('button', { name: '卷末编写' }).click()
+  await p.getByText(/单卷目标：8–12 万汉字。.*已定稿 0 汉字/).waitFor()
   console.log('在途修改已验证：原回合与下一回合分别使用各自的配置。')
   const fixture = path.join(root, '八卷作品')
   const printed = await capture(

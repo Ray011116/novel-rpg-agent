@@ -80,11 +80,23 @@ def view(root, db, branch, for_host=False):
             entry["text"] = checked_page(root, db, page)
         else:
             entry["text"] = "\n".join(summaries)
+        if for_host and page.get("source_type") != "edition":
+            progress = next((f["value"] for f in original if f["key"] == "pace.beat"
+                             and allowed(f, "player") and not personal_note(f)), None)
+            if (origin_event["page"]["hash"] == page["hash"] and isinstance(progress, dict)
+                    and all(isinstance(progress.get(k), str) and 0 < len(progress[k]) <= limit
+                            for k, limit in (("focus", 80), ("outcome", 500)))):
+                entry["beat"] = {key: progress[key] for key in ("focus", "outcome")}
+            elif trusted:
+                place = next((f["value"] for f in original if f["key"] == "scene.location" and allowed(f, "player")), None)
+                if place and summaries:
+                    entry["beat"] = {"focus": place, "outcome": summaries[-1][:240]}
         if page["slot"] in recent_slots:
             entry["context"] = entry["text"] if trusted or scoped else "\n".join(summaries)
         entry["citations"] = next((f["value"] for f in original
                                    if f["key"] == "desk.citations" and allowed(f, "player")), [])
         if page.get("source_type") == "edition":
+            entry["sources"] = page.get("sources", [])
             chapters.append(entry)
             continue
         if (
@@ -163,7 +175,7 @@ def view(root, db, branch, for_host=False):
     memory = [
         {"key": f["key"], "value": f["value"], "pinned": bool(f.get("pinned"))}
         for f in visible
-        if not personal_note(f) and f["key"] not in card_keys
+        if not personal_note(f) and f["key"] not in card_keys and f["key"] != "pace.beat"
         and not f["key"].startswith(("ui.", "desk.", "sheet."))
     ]
     setting_file = root / "设定.md"
@@ -184,8 +196,25 @@ def view(root, db, branch, for_host=False):
         fields=sheet["fields"],
         companions=companions,
         memory=memory,
+        volumeLength=next((f["value"] for f in visible if f["key"] == "book.volumeLength"
+                           and isinstance(f["value"], str)), None),
         setting=setting,
     )
+
+
+def volume_journey(scenes, volume):
+    """Describe this branch's played volume, including older scenes from before beat tracking."""
+    route = []
+    played = [scene for scene in scenes if scene["volume"] == volume]
+    for number, scene in enumerate(played, 1):
+        beat = scene.get("beat")
+        if not beat:
+            continue
+        if not route or route[-1]["focus"] != beat["focus"] or route[-1]["last"] != number - 1:
+            route.append({"focus": beat["focus"], "first": number})
+        route[-1].update(last=number, outcome=beat["outcome"])
+    return {"scenesPlayed": len(played), "stages": route[-12:],
+            "recentActions": [p["intent"][:240] for p in played[-10:] if p.get("intent")]}
 
 
 def backstage(db, state):
@@ -255,6 +284,8 @@ def backstage(db, state):
         priorBackgroundRoll=facts.get("backstage.roll." + pending, {}).get("value"),
         volume=volume,
         volumeKey=volume_key,
+        journey=volume_journey(state["scenes"], volume),
+        volumeLength=state["volumeLength"],
         plans=plans,
         role=role,
         recollections=[dict(m, audience=facts[m["key"]]["audience"]) for m in memories("gm")],
@@ -525,6 +556,15 @@ def command(root, req):
             facts = snapshot(db, state["head"])[0]
             changes = apply_costs(state["fields"], result["changes"], facts)
             changes.append(dict(key="desk.narration", value=True, audience=["player"]))
+            beat = result.get("beat")
+            if beat:
+                require(isinstance(beat, dict)
+                        and isinstance(beat.get("focus"), str) and 0 < len(beat["focus"].strip()) <= 80
+                        and isinstance(beat.get("outcome"), str) and 0 < len(beat["outcome"].strip()) <= 500
+                        and beat["outcome"] in result["scene"], "本幕进展应引用公开实录里的结果")
+                changes.append(dict(key="pace.beat", value=dict(volume=pending.get("newVolume") or (state["scenes"][-1]["volume"] if state["scenes"] else "第一卷"),
+                                               focus=beat["focus"].strip(), outcome=beat["outcome"].strip()),
+                                    audience=["player"]))
             if result.get("location"):
                 changes.append(dict(key="scene.location", value=result["location"], audience=["player"]))
             if private:

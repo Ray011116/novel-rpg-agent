@@ -108,6 +108,7 @@ async function operate(name, input) {
       const brief = {
         genre: input.genre,
         scale: input.scale,
+        volumeLength: input.volumeLength,
         angle: input.angle,
         premise: input.premise,
       }

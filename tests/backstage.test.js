@@ -6,7 +6,52 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { capture } from '../core/cli.js'
 import { hostTurn, openingPlans } from '../core/hosting.js'
-import { editorialInput, work } from '../core/story.js'
+import { decodeOpening, editorialInput, work } from '../core/story.js'
+
+test('volume target, chapter arc, opening risk and changing card state survive a reload', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'novelrpg-volume-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const choices = ['冒险过桥', '等向导']
+  const check = { choice: choices[0], rank: 2, modifier: 0, dc: 12, stakes: '及时赶车或错过渡船', basis: '走索 +2' }
+  const raw = JSON.stringify({ title: '雾海', setting: '潮汐改变航线', volume: '第一卷', chapter: '渡口',
+    scene: '船即将出发。', choices, checks: [check], fields: [{ group: '委托', label: '湿信', value: '结果待定' }] })
+  const seed = decodeOpening(raw, { genre: '奇幻', scale: '六卷' })
+  const brief = { series: '潮汐成因', volumePlan: '第一班渡船停运' }
+  const ask = data => async () => JSON.stringify(data)
+  await assert.rejects(openingPlans({}, seed, undefined, ask(brief)), /卷纲缺少发展阶段/)
+  const flexible = decodeOpening(raw, { genre: '日常', scale: '一卷', volumeLength: '篇幅随故事' })
+  assert.equal((await openingPlans({}, flexible, undefined, ask(brief)))[1].value, brief.volumePlan)
+  const arc = { question: '哪条路能通航', stages: [{ situation: '渡船停运', consequence: '转走山道', plannedHan: 40000 },
+    { situation: '山口的约定', consequence: '获得领航人', plannedHan: 40000 }], payoff: '航图有了下一站' }
+  const short = { ...arc, stages: arc.stages.map(s => ({ ...s, plannedHan: 2200 })) }
+  await assert.rejects(openingPlans({}, seed, undefined, ask({ ...brief, volumeArc: short })), /备卷篇幅与目标不符/)
+  const plans = await openingPlans({}, seed, undefined, ask({ ...brief, volumeArc: arc }))
+  await work(root, 'create', { title: seed.title, seed: { ...seed, facts: [...seed.facts, ...plans] } })
+  let v = await work(root, 'view')
+  assert.deepEqual(v.checks, [check])
+  assert.equal(v.volumeLength, '8–12 万汉字')
+  assert.ok(!JSON.stringify(v).includes(arc.payoff))
+  let n = 0
+  const stamp = () => ({ head: v.head, branch: v.branch, id: 'step-' + ++n })
+  for (let i = 0; i < 6; i++) {
+    await work(root, 'act', { ...stamp(), intent: choices[1] })
+    v = await work(root, 'view')
+    await work(root, 'record', { ...stamp(), result: { scene: '湿信已经上船。', choices, changes: [],
+      beat: { focus: i < 2 ? '渡河' : '新航路', outcome: '湿信已经上船。' },
+      cardUpdates: i ? [] : [{ group: '委托', label: '湿信', value: '已经上船' }] } })
+    v = await work(root, 'view')
+  }
+  assert.equal(v.fields.find(f => f.label === '湿信').value, '已经上船')
+  assert.deepEqual(v.checks, [])
+  await work(root, 'act', { ...stamp(), intent: '上岸' })
+  v = await work(root, 'view')
+  const gm = await work(root, 'backstage', stamp())
+  assert.equal(gm.journey.scenesPlayed, 7)
+  assert.deepEqual(gm.journey.stages.map(s => [s.focus, s.first, s.last]), [['渡河', 2, 3], ['新航路', 4, 7]])
+  assert.ok(gm.plans[gm.volumeKey].includes(arc.payoff))
+  assert.equal((await work(root, 'view')).head, v.head)
+  assert.ok(!editorialInput(v, '第一卷').prompt.includes(arc.payoff))
+})
 
 test('private plans, character knowledge, rolls and a disclosure survive a cross-host handoff', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'novelrpg-secrets-'))
