@@ -45,4 +45,4 @@ npm start
 
 每幕通常调用主持模型两次。幕后筹备完成后，公开叙述只接收本幕可观察的后果，揭晓的线索随实录入账。叙述中断后点击“继续生成这一幕”即可使用已保存的判定。已结识的配角可以在游玩页选择单独演绎，额外调用一次主持模型。玩家可指定其亲眼所见，配角的提议由主持结合现场裁定。复杂判定的追溯纠错仍可用独立 Skill 完成。
 
-[产品与交互设计](docs/product.md) · [技术架构与迭代范围](docs/architecture.md) · [独立 NovelRPG Skill](https://github.com/Ray011116/novel-rpg-skill)
+[桌面客户端迭代计划](docs/roadmap.md) · [产品与交互设计](docs/product.md) · [技术架构与迭代范围](docs/architecture.md) · [独立 NovelRPG Skill](https://github.com/Ray011116/novel-rpg-skill)
