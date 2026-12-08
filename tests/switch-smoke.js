@@ -29,7 +29,10 @@ else {
   fs.writeFileSync(process.env.TEST_CALLS,JSON.stringify(runs))
   const timer=setInterval(()=>{if(fs.existsSync(process.env.TEST_RELEASE)){
    clearInterval(timer)
-   console.log(JSON.stringify({result:JSON.stringify({scene:'第'+runs.length+'幕已完成。',choices:['留下','返回'],changes:[]})}))
+   const response = runs.length === 3
+     ? {title:'月面邮局',setting:'月面邮递员',volume:'第一卷',chapter:'夜班初至',scene:'信箱响了。',choices:['开箱','等同事'],fields:[{group:'背包',label:'钥匙',value:1}]}
+     : {scene:'第'+runs.length+'幕已完成。',choices:['留下','返回'],changes:[]}
+   console.log(JSON.stringify({result:JSON.stringify(response)}))
   }},100)
 }
 `,
@@ -61,7 +64,8 @@ try {
   await p.locator('#modal').waitFor({ state: 'hidden' })
   await writeFile(release, 'ok')
   await p.getByText('第1幕已完成。', { exact: true }).waitFor()
-  await p.locator('.choice').first().click()
+  await p.locator('#intent').fill('1')
+  await p.getByRole('button', { name: '提交行动' }).click()
   await p.getByText('第2幕已完成。', { exact: true }).waitFor()
   assert.deepEqual(JSON.parse(await readFile(calls, 'utf8')), [
     ['sonnet', 'low'],
@@ -73,6 +77,18 @@ try {
     model: 'opus',
     effort: 'high',
   })
+  assert.equal(s.book.scenes.at(-1).intent, '留下')
+  await p.locator('#home').click()
+  await p.getByRole('button', { name: '开玩前配置' }).click()
+  await p.getByRole('button', { name: '配置', exact: true }).first().click()
+  await p.locator('#provider').selectOption('claude')
+  await p.getByRole('button', { name: '保存配置' }).click()
+  await p.getByRole('button', { name: '返回书架', exact: true }).click()
+  await p.getByRole('button', { name: '共创开团' }).click()
+  await p.getByRole('button', { name: '拟定开场与角色卡' }).click()
+  await p.getByRole('button', { name: '采用这份开场' }).click()
+  await p.getByRole('heading', { name: '夜班初至' }).waitFor()
+  await p.getByText('钥匙', { exact: true }).waitFor()
   console.log('在途修改已验证：原回合与下一回合分别使用各自的配置。')
 } finally {
   if (desktop) await desktop.close()

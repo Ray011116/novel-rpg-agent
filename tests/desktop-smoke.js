@@ -46,6 +46,29 @@ try {
         .evaluate((el) => el === document.activeElement),
       true,
     )
+    await page.locator('#intent').fill('看背包')
+    await page.getByRole('button', { name: '提交行动' }).click()
+    assert.equal(
+      await page
+        .locator('.card')
+        .getByRole('heading', { name: '状态', exact: true })
+        .count(),
+      0,
+    )
+    assert.equal(
+      await page
+        .locator('.card')
+        .getByText('备用灯芯', { exact: true })
+        .count(),
+      1,
+    )
+    await page.locator('#intent').fill('看角色卡')
+    await page.getByRole('button', { name: '提交行动' }).click()
+    await page
+      .locator('.card')
+      .getByRole('heading', { name: '状态', exact: true })
+      .waitFor()
+    assert.equal(await page.locator('.choice').count(), 4)
     await page.getByRole('button', { name: '历史实录' }).click()
     await page.getByRole('heading', { name: '游历实录' }).waitFor()
     await page.getByRole('button', { name: 'Agent 设置' }).click()

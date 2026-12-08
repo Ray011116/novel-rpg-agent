@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,8 @@ import {
   decodeScene,
   editorialInput,
   playPrompt,
+  openingPrompt,
+  decodeOpening,
   work,
 } from '../core/story.js'
 
@@ -54,6 +56,7 @@ async function state() {
     version: app.getVersion(),
     hosts,
     defaults: store.defaults,
+    setup: store.setup,
     books: store.books.map(({ id, title }) => ({ id, title })),
     active: b?.id,
     profiles: b?.profiles,
@@ -98,6 +101,40 @@ function setProfile(pref, input) {
 async function operate(name, input) {
   const b = active()
   switch (name) {
+    case 'prepare': {
+      if (b) throw Error('请从书架准备新作')
+      const p = checkProfile(profile({ profiles: store.defaults }, 'gm'), hosts)
+      const raw = await generate(p, openingPrompt(input), controller.signal)
+      const seed = decodeOpening(raw, input)
+      store.setup = {
+        id: randomUUID(),
+        seed,
+        brief: {
+          genre: input.genre,
+          scale: input.scale,
+          angle: input.angle,
+          premise: input.premise,
+        },
+      }
+      await persist()
+      break
+    }
+    case 'accept-opening': {
+      if (b || !store.setup || input.id !== store.setup.id)
+        throw Error('开团草案已变化')
+      const { seed } = store.setup
+      const root = path.join(app.getPath('userData'), 'works', randomUUID())
+      await work(root, 'create', { title: seed.title, seed })
+      delete store.setup
+      await register(root)
+      break
+    }
+    case 'show-work': {
+      if (!b || input.book !== b.id) throw Error('请选择作品')
+      const error = await shell.openPath(b.root)
+      if (error) throw Error(error)
+      break
+    }
     case 'create': {
       const title = String(input.title || '回潮站夜话').trim()
       if (!title || title.length > 80) throw Error('作品名需为 1 至 80 字')
@@ -154,6 +191,7 @@ async function operate(name, input) {
         (await work(b.root, 'act', {
           ...stamp,
           intent: input.intent,
+          newVolume: input.newVolume,
           roll: input.roll,
         }))
       const saved = await work(b.root, 'view')
@@ -178,7 +216,11 @@ async function operate(name, input) {
       const view = await work(b.root, 'view')
       current(b, input, view)
       const p = checkProfile(profile(b, 'editor'), hosts)
-      const { sources, prompt } = editorialInput(view, input.volume)
+      const { sources, prompt } = editorialInput(
+        view,
+        input.volume,
+        input.slots,
+      )
       notify('编辑正在整理本卷实录')
       const text = decodeManuscript(
         await generate(p, prompt, controller.signal),

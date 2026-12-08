@@ -64,6 +64,10 @@ async function task(name, data = {}, label = '', cancellable = false) {
     state = await window.desk.call(name, data)
     message('')
     if (name === 'play') freeText = ''
+    if (name === 'accept-opening') {
+      setupBrief = undefined
+      goBook()
+    }
     render()
     return true
   } catch (e) {
@@ -103,11 +107,89 @@ function cover(title) {
     '</strong><i>NovelRPG</i></div>'
   )
 }
+let setupBrief,
+  actor = 'player',
+  inventoryOnly = false
+function setupView() {
+  const draft = state.setup,
+    brief = setupBrief || draft?.brief || {},
+    seed = draft?.seed
+  const genres = ['都市奇谈', '科幻', '武侠', '校园日常', '自定或混合题材']
+  const sel = (id, items, selected) =>
+    '<select id="' +
+    id +
+    '">' +
+    items.map((x) => option(x, x, selected)).join('') +
+    '</select>'
+  const fields = seed?.facts.find((f) => f.key === 'sheet.player')?.value || []
+  return (
+    '<article class="editor setup"><h1>共创开团</h1><label>从哪里开始 ' +
+    sel(
+      'angle',
+      ['从世界观出发', '从人物关系出发', '请主持直接开场'],
+      brief.angle,
+    ) +
+    '</label>' +
+    '<label>题材 ' +
+    sel(
+      'genre',
+      genres,
+      genres.includes(brief.genre)
+        ? brief.genre
+        : brief.genre
+          ? genres.at(-1)
+          : genres[0],
+    ) +
+    '</label>' +
+    '<input id="genre-own" aria-label="自定义题材" placeholder="例如：太空歌剧 × 校园悬疑" value="' +
+    esc(brief.genre && !genres.includes(brief.genre) ? brief.genre : '') +
+    '">' +
+    '<label>篇幅 ' +
+    sel('scale', ['1 卷短篇', '4–8 卷中篇', '不限卷长篇'], brief.scale) +
+    '</label>' +
+    '<label>自带设定、主角或文风（可选）<textarea id="premise" rows="3" maxlength="10000" placeholder="例如：我是深空邮局的见习投递员。">' +
+    esc(brief.premise) +
+    '</textarea></label>' +
+    button(seed ? '按上方设定重拟' : '拟定开场与角色卡', 'prepare') +
+    (seed
+      ? '<div class="rule"></div><h2>' +
+        esc(seed.title) +
+        '</h2><p>' +
+        esc(seed.opening.volume) +
+        '</p><div class="prose">' +
+        paras(seed.setting) +
+        paras(seed.opening.text) +
+        '</div><h3>开局角色卡</h3>' +
+        fields
+          .map((f) => {
+            const value = seed.facts.find((item) => item.key === f.key)?.value
+            return (
+              '<p>' +
+              esc(f.label) +
+              ' · ' +
+              esc(
+                typeof value === 'object'
+                  ? value.current + '/' + value.max
+                  : value,
+              ) +
+              '</p>'
+            )
+          })
+          .join('') +
+        '<ol>' +
+        seed.choices.map((x) => '<li>' + esc(x) + '</li>').join('') +
+        '<li>都不满意，自行输入</li></ol>' +
+        button('采用这份开场', 'accept-opening', 'class="primary"')
+      : '') +
+    '</article>'
+  )
+}
 function shelf() {
   $('#context').textContent = '本地书架　 /　 v' + state.version
   main.innerHTML =
     '<div class="shelf"><div class="page-head"><div><small>LIBRARY</small><h1>我的书架<span>。</span></h1></div>' +
     '<div class="shelf-actions">' +
+    button('共创开团', 'setup') +
     button('开玩前配置', 'defaults') +
     button('打开已有作品', 'open') +
     '</div>' +
@@ -126,7 +208,18 @@ function shelf() {
     '</div></div>'
 }
 function card() {
-  const groups = Map.groupBy(state.book.fields, (x) => x.group)
+  const fields =
+    actor === 'player'
+      ? state.book.fields
+      : state.book.companions?.[actor] || []
+  const groups = Map.groupBy(
+    inventoryOnly
+      ? fields.filter((f) =>
+          /背包|装备|持有|物品|道具|库存|行囊|随身|物资/.test(f.group),
+        )
+      : fields,
+    (f) => f.group,
+  )
   const blocks = Array.from(
     groups,
     ([group, rows]) =>
@@ -173,10 +266,32 @@ function card() {
       '</section>',
   ).join('')
   return (
-    '<aside class="card"><small>CHARACTER SHEET</small><h2>主角手册</h2>' +
-    (blocks || '<p>旧存档尚未编入角色卡。</p>') +
+    '<aside class="card"><small>CHARACTER SHEET</small><h2>' +
+    (actor === 'player' ? '主角手册' : '人物手册') +
+    '</h2>' +
+    (Object.keys(state.book.companions || {}).length
+      ? '<label>查看人物 <select id="actor">' +
+        option('player', '主角', actor) +
+        Object.keys(state.book.companions)
+          .map((x) => option(x, x, actor))
+          .join('') +
+        '</select></label>'
+      : '') +
+    button(inventoryOnly ? '完整角色卡' : '只看背包', 'inventory') +
+    (blocks ||
+      (inventoryOnly
+        ? '<p>卡上暂无单列的物品或装备。</p>'
+        : '<p>旧存档尚未编入角色卡。</p>')) +
     '</aside>'
   )
+}
+function cardValue(v) {
+  if (v === null) return '新增'
+  if (v && typeof v === 'object')
+    return Number.isFinite(v.current)
+      ? v.current + '/' + v.max
+      : JSON.stringify(v)
+  return String(v)
 }
 function play() {
   const v = state.book,
@@ -191,6 +306,7 @@ function play() {
         (i + 1) +
         '</b><span>' +
         esc(c) +
+        (v.checks?.some((x) => x.choice === c) ? '　· 检定' : '') +
         '</span></button>',
     )
     .join('')
@@ -213,7 +329,22 @@ function play() {
       : '') +
     '<div class="prose">' +
     paras(last?.text || '写下你的第一个行动。') +
-    '</div><div class="rule"></div>' +
+    '</div>' +
+    (v.delta?.length
+      ? '<p class="roll">' +
+        v.delta
+          .map(
+            (f) =>
+              esc(f.label) +
+              ' ' +
+              esc(cardValue(f.before)) +
+              ' → ' +
+              esc(cardValue(f.after)),
+          )
+          .join('　·　') +
+        '</p>'
+      : '') +
+    '<div class="rule"></div>' +
     (p
       ? p.private
         ? '<p>这一幕有幕后结算，请先用独立 Skill 完成。</p>'
@@ -239,7 +370,12 @@ function play() {
         [8, 12, 16, 20].map((n) => option(n, n, 12)).join('') +
         '</select></label><label>熟练度 <select id="rank">' +
         [0, 2, 4, 6].map((n) => option(n, '+' + n, 0)).join('') +
+        '</select></label><label>情境修正 <select id="modifier">' +
+        Array.from({ length: 11 }, (_, i) => option(i - 5, i - 5, 0)).join('') +
         '</select></label><label>成功与失败的后果<input id="stakes" placeholder="例如：成功赶上船，失败留在岸上"></label></details>' +
+        '<details><summary>下一幕开始新卷</summary><label><input id="new-vol-on" type="checkbox"> 将本行动作为新卷开场</label><label>卷名 <input id="new-vol" maxlength="120" value="第' +
+        (new Set(v.scenes.map((x) => x.volume)).size + 1) +
+        '卷"></label></details>' +
         button('提交行动', 'send', 'class="primary"') +
         '</div>') +
     '</article>' +
@@ -252,6 +388,8 @@ function history() {
     selected = scenes.find((p) => p.slot === focusScene) || scenes.at(-1)
   return (
     '<div class="spread history"><section><small>SESSION LOG</small><h2>游历实录</h2>' +
+    button('打开作品目录', 'show-work') +
+    button('读取最新存档', 'refresh-work') +
     scenes
       .map((s, i) =>
         button(
@@ -287,6 +425,23 @@ function edit() {
     '</select></label><p>从本卷 ' +
     v.scenes.filter((x) => x.volume === vol).length +
     ' 幕公开实录整理章节，生成后可以先读草稿。</p>' +
+    '<details id="source-list"><summary>选择本章素材</summary>' +
+    v.scenes
+      .filter((x) => x.volume === vol)
+      .map(
+        (p, i) =>
+          '<label><input type="checkbox" name="source" value="' +
+          esc(p.slot) +
+          '" checked> ' +
+          (i + 1) +
+          ' · ' +
+          esc(p.chapter) +
+          '　' +
+          esc(p.text.slice(0, 32)) +
+          '</label>',
+      )
+      .join('') +
+    '</details>' +
     button(draft ? '重新起草' : '生成章节草稿', 'draft', 'class="primary"') +
     (draft && !here ? '<p>本作另有待采用的草稿，重新起草会替换它。</p>' : '') +
     (here
@@ -497,6 +652,15 @@ $('#quick-model').onclick = () => configure(tab === 'editor' ? 'editor' : 'gm')
 function render() {
   quickLabel()
   if (!state?.book) {
+    if (tab === 'setup') {
+      main.innerHTML =
+        '<div class="workspace">' +
+        button('返回书架', 'back-shelf') +
+        setupView() +
+        '</div>'
+      $('#genre-own').hidden = $('#genre').value !== '自定或混合题材'
+      return
+    }
     if (tab === 'defaults') {
       $('#context').textContent = '本地书架 / 新作品默认设置'
       main.innerHTML =
@@ -530,7 +694,7 @@ function render() {
     { play, history, editor: edit, agents }[tab]() +
     '</div>'
 }
-async function act(intent) {
+async function act(intent, suggestion) {
   if (!intent?.trim()) {
     $('#intent')?.focus()
     return
@@ -547,11 +711,41 @@ async function act(intent) {
       stakes,
       dc: Number($('#dc').value),
       rank: Number($('#rank').value),
+      modifier: Number($('#modifier').value),
     }
   }
-  await task('play', { ...stamp(), intent, roll }, '正在保存行动…', true)
+  const newVolume = $('#new-vol-on')?.checked
+    ? $('#new-vol').value.trim()
+    : undefined
+  const send = (roll) =>
+    task('play', { ...stamp(), intent, roll, newVolume }, '正在保存行动…', true)
+  if (!roll && suggestion) {
+    form(
+      '行动前的公开判定',
+      '<p>' +
+        esc(suggestion.stakes) +
+        '</p><p>' +
+        esc(suggestion.basis) +
+        '</p><p>d20 · 熟练 ' +
+        esc(suggestion.rank) +
+        ' · 情境 ' +
+        esc(suggestion.modifier) +
+        ' · 难度 ' +
+        esc(suggestion.dc) +
+        '</p>',
+      '接受并掷骰',
+      () => {
+        modal.close()
+        send(suggestion)
+      },
+    )
+    return
+  }
+  return send(roll)
 }
 function goBook() {
+  actor = 'player'
+  inventoryOnly = false
   tab = 'play'
   selectedVolume = undefined
   focusScene = undefined
@@ -566,6 +760,31 @@ document.addEventListener('click', async (e) => {
     return
   }
   if (busy) return
+  if (a === 'setup') {
+    tab = 'setup'
+    render()
+    return
+  }
+  if (a === 'prepare') {
+    const genre =
+      $('#genre').value === '自定或混合题材'
+        ? $('#genre-own').value.trim()
+        : $('#genre').value
+    setupBrief = {
+      genre,
+      scale: $('#scale').value,
+      angle: $('#angle').value,
+      premise: $('#premise').value,
+    }
+    if (!genre) {
+      $('#genre-own').focus()
+      return
+    }
+    return task('prepare', setupBrief, '主持正在准备开场与角色卡…', true)
+  }
+  if (a === 'accept-opening') return task(a, { id: state.setup.id })
+  if (a === 'show-work') return task(a, { book: state.active })
+  if (a === 'refresh-work') return task('state')
   if (a === 'defaults') {
     tab = 'defaults'
     render()
@@ -588,9 +807,52 @@ document.addEventListener('click', async (e) => {
     render()
     return
   }
-  if (a === 'choose') return act(state.book.choices[Number(el.dataset.index)])
+  if (a === 'choose') {
+    const choice = state.book.choices[Number(el.dataset.index)]
+    return act(
+      choice,
+      state.book.checks?.find((x) => x.choice === choice),
+    )
+  }
   if (a === 'free') return $('#intent').focus()
-  if (a === 'send') return act($('#intent').value)
+  if (a === 'inventory') {
+    inventoryOnly = !inventoryOnly
+    render()
+    return
+  }
+  if (a === 'send') {
+    const value = $('#intent').value.trim()
+    if (['看角色卡', '查看角色卡', '看背包', '只看背包'].includes(value)) {
+      inventoryOnly = value.includes('背包')
+      actor = 'player'
+      freeText = ''
+      render()
+      document.querySelector('.card')?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    const menu = state.book.choices
+    if (menu.length && /^\d+$/.test(value)) {
+      const choice = menu[Number(value) - 1]
+      if (!choice) {
+        message('请选择本幕已列出的编号')
+        return
+      }
+      if (choice === '都不满意，自行输入') {
+        freeText = ''
+        $('#intent').value = ''
+        $('#intent').focus()
+        return
+      }
+      return act(
+        choice,
+        state.book.checks?.find((x) => x.choice === choice),
+      )
+    }
+    return act(
+      value,
+      state.book.checks?.find((x) => x.choice === value),
+    )
+  }
   if (a === 'resume')
     return task('play', stamp(), '正在续写已保存的行动…', true)
   if (a === 'scene') {
@@ -602,7 +864,18 @@ document.addEventListener('click', async (e) => {
   if (a === 'config') return configure(el.dataset.role)
   if (a === 'draft') {
     const run = () =>
-      task('draft', { ...stamp(), volume: volume() }, '编辑正在准备素材…', true)
+      task(
+        'draft',
+        {
+          ...stamp(),
+          volume: volume(),
+          slots: [
+            ...document.querySelectorAll('input[name=source]:checked'),
+          ].map((el) => el.value),
+        },
+        '编辑正在准备素材…',
+        true,
+      )
     if (state.draft)
       return form(
         '替换当前草稿？',
@@ -630,6 +903,13 @@ document.addEventListener('click', async (e) => {
   if (a === 'export') return task('export', { volume: volume() })
 })
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'genre')
+    $('#genre-own').hidden = e.target.value !== '自定或混合题材'
+  if (e.target.id === 'actor') {
+    actor = e.target.value
+    inventoryOnly = false
+    render()
+  }
   if (e.target.id === 'volume') {
     selectedVolume = e.target.value
     render()

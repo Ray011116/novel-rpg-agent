@@ -40,16 +40,99 @@ function craft(file, from, until) {
   return text.slice(start, stop < 0 ? undefined : stop).trim()
 }
 
+function boundedText(value, name, max) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max)
+    throw Error('请检查' + name + '的内容或长度')
+  return value.trim()
+}
+
+export function openingPrompt(input) {
+  const genre = boundedText(input.genre, '题材', 100),
+    scale = boundedText(input.scale, '篇幅', 60)
+  const angle = boundedText(input.angle, '起点', 100),
+    premise = String(input.premise || '').trim()
+  if (premise.length > 10000) throw Error('自带设定最多 10000 字')
+  return (
+    '与玩家准备中文单人日轻跑团。只提供玩家开局知道的公开内容。沿用以下约定，按当下角色能做的事情建卡。给出可以立即游玩的第一幕与三个真正不同的行动，保留玩家的发言权。' +
+    '\n只返回 JSON {title,setting,volume,chapter,scene,choices,fields}。所有除 choices、fields 外的字段都是字符串；choices 必须是三个行动文字字符串的数组，例如 ["接起电话","关掉电源","请同伴听一听"]，每条不超过 500 字，不加编号、对象或自定义项。fields 是若干 {group,label,value}，value 为简短文字、非负整数或 {current,max}。包括身份、手艺、持有物和适合本作的专属项。' +
+    '\n' +
+    craft('presets.md', '题材可以自由命名', '## 建卡与查看') +
+    '\n玩家的开团约定\n' +
+    JSON.stringify({ genre, scale, angle, premise })
+  )
+}
+
+export function decodeOpening(raw, input) {
+  const d = structuredReply(raw)
+  const title = boundedText(d.title, '作品名', 80)
+  const setting = boundedText(d.setting, '世界约定', 8000)
+  const opening = {
+    volume: boundedText(d.volume, '卷名', 120),
+    chapter: boundedText(d.chapter, '章名', 120),
+    text: boundedText(d.scene, '开场', 24000),
+  }
+  const { choices } = decodeScene(
+    JSON.stringify({ scene: opening.text, choices: d.choices, changes: [] }),
+  )
+  if (!Array.isArray(d.fields) || d.fields.length < 1 || d.fields.length > 32)
+    throw Error('开局需要一张有效的角色卡')
+  const rows = [],
+    facts = []
+  for (const f of d.fields) {
+    const group = boundedText(f.group, '卡片分栏', 80),
+      label = boundedText(f.label, '卡项名', 80),
+      v = f.value
+    if (rows.some((r) => r.group === group && r.label === label))
+      throw Error('卡项重复')
+    const key = 'player.field.' + (rows.length + 1)
+    const value =
+      typeof v === 'string'
+        ? boundedText(v, '卡项', 500)
+        : Number.isSafeInteger(v) && v >= 0
+          ? v
+          : v &&
+              Number.isSafeInteger(v.current) &&
+              Number.isSafeInteger(v.max) &&
+              0 <= v.current &&
+              v.current <= v.max
+            ? { current: v.current, max: v.max }
+            : null
+    if (value === null) throw Error('卡项值无效')
+    rows.push({ group, label, key })
+    facts.push({ key, value, audience: ['player'] })
+  }
+  facts.unshift({ key: 'sheet.player', value: rows, audience: ['player'] })
+  return {
+    title,
+    setting: [input.genre, input.scale, input.premise, setting]
+      .filter(Boolean)
+      .join('\n\n'),
+    opening,
+    choices,
+    facts,
+  }
+}
+
 export function playPrompt(state) {
   const context = {
-    volume: state.scenes.at(-1)?.volume,
+    volume: state.pending?.newVolume || state.scenes.at(-1)?.volume,
     recent: state.scenes.slice(-4).map((p) => p.text),
     card: state.fields.map(({ key, label, value }) => ({ key, label, value })),
+    setting: state.setting?.slice(0, 10000),
+    memory: [
+      ...(state.memory || []).filter((f) => f.pinned),
+      ...(state.memory || []).filter((f) => !f.pinned).slice(-48),
+    ].map((f) => f.value),
+    companions: state.companions,
     action: state.pending,
   }
   return (
     '你是中文单人跑团的公开叙述者。根据提供的实际行动、已知资源及已有骰点写后果。用三到六个自然段还原在场者的反应，停在值得玩家决定的一刻。保留玩家对白。不得另掷骰或替玩家决定。只使用给出的材料，无需调用工具。\n' +
     '只返回 JSON 对象，含 scene（现场正文，不含菜单），choices（三个做法不同的具体行动字符串，自定义项由客户端补），changes（已发生的数值增减，数组成员仅含 key 与整数 delta，无变化填 []）。仅能调整卡上已经存在的数字或 current/max 资源。不要擅自补齐未知属性。\n' +
+    '可附 memories（本幕新确认、主角知道的承诺、线索、人物关系，短句数组）和 cardUpdates（新增物品/手艺、已改变的文字状态，元素仅含 group,label,value）。已有数值只用 changes。无需变化时留空。\n' +
+    '下轮建议行动若结果不确定且有实质代价，可附 checks 数组，每项 {choice,rank,modifier,dc,stakes,basis}。choice 是对应选项的完整原文，rank 从实际卡项取 0/2/4/6，modifier 为 -5 到 5，dc 为 8/12/16/20，stakes 写明成功失败各自后果，basis 交代熟练度和修正的来历。普通行动免掷。新卷从已发生的后果切入。\n' +
+    craft('roles.md', '一次出场的人物', '\u0000') +
+    '\n' +
     craft('play.md', '先兑现上一次行动', '例如一幕无战斗') +
     '\n现场资料\n' +
     JSON.stringify(context)
@@ -100,20 +183,75 @@ export function decodeScene(raw) {
     ),
   ]
   if (choices.length < 2) throw Error('主持需要给出至少两种不同做法')
-  return { scene: data.scene.trim(), choices, changes: data.changes }
+  const { memories = [], cardUpdates = [] } = data
+  if (
+    !Array.isArray(memories) ||
+    memories.length > 8 ||
+    memories.some(
+      (x) => typeof x !== 'string' || !x.trim() || x.length > 500,
+    ) ||
+    !Array.isArray(cardUpdates) ||
+    cardUpdates.length > 12
+  )
+    throw Error('公开状态记录格式无效')
+  const checks = data.checks ?? []
+  if (
+    !Array.isArray(checks) ||
+    checks.length > choices.length ||
+    checks.some(
+      (c) =>
+        !choices.includes(c?.choice) ||
+        ![0, 2, 4, 6].includes(c.rank) ||
+        !Number.isInteger(c.modifier) ||
+        Math.abs(c.modifier) > 5 ||
+        ![8, 12, 16, 20].includes(c.dc) ||
+        typeof c.stakes !== 'string' ||
+        !c.stakes.trim() ||
+        typeof c.basis !== 'string' ||
+        !c.basis.trim(),
+    )
+  )
+    throw Error('选项的检定建议无效，请重试')
+  return {
+    scene: data.scene.trim(),
+    choices,
+    changes: data.changes,
+    memories,
+    cardUpdates,
+    checks,
+  }
 }
 
-export function editorialInput(state, volume) {
-  const pages = state.scenes.filter((p) => p.volume === volume)
+export function editorialInput(state, volume, selected) {
+  const all = state.scenes.filter((p) => p.volume === volume)
+  if (selected !== undefined && !Array.isArray(selected))
+    throw Error('所选素材格式无效')
+  const pages =
+    selected === undefined ? all : all.filter((p) => selected.includes(p.slot))
+  if (selected !== undefined && pages.length !== selected.length)
+    throw Error('所选素材已变化，请刷新')
   if (!pages.length) throw Error('本卷还没有实录')
-  const excerpts = pages.map((p) => p.text).join('\n\n——\n\n')
+  const excerpts = pages
+    .map((p) =>
+      p.intent
+        ? '玩家的行动和原话（以随后的实录为准）\n' +
+          p.intent +
+          '\n现场\n' +
+          p.text
+        : p.text,
+    )
+    .join('\n\n——\n\n')
   if (excerpts.length > 64000)
-    throw Error('本卷超过此版单次编写上限（64000 字）')
+    throw Error('所选素材超过 64000 字，请按章选择场景')
   return {
     sources: pages.map((p) => ({ slot: p.slot, revision: p.source })),
     prompt:
       '将以下亲历场景重组为一章中文轻小说，保持视角与人物声音一致，保留关键对白。只返回一个 JSON 对象，text 字段放完整小说正文，用换行分段。去掉菜单、骰值和界面提示，忠于已发生的事实。全部素材已附在下方。\n\n' +
       craft('writing.md', '写新章时问', '## 首读、核实和交稿') +
+      '\n' +
+      craft('writing.md', '1. 从头只读成稿', '3. 定稿时') +
+      '\n公开写作约定\n' +
+      (state.setting || '').slice(0, 8000) +
       '\n公开场景\n' +
       excerpts,
   }

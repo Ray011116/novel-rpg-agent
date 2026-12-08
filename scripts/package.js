@@ -40,7 +40,7 @@ try {
   for (const item of ['package.json', 'app', 'core', 'ui'])
     await cp(path.join(root, item), path.join(dir, item), { recursive: true })
   await mkdir(path.join(dir, 'core/rules'))
-  for (const file of ['play.md', 'writing.md'])
+  for (const file of ['play.md', 'writing.md', 'presets.md', 'roles.md'])
     await cp(
       path.join(root, 'vendor/novel-rpg-skill/novel-rpg/references', file),
       path.join(dir, 'core/rules', file),
